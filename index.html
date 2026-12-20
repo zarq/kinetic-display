@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kinetische zandtafel</title>
+<meta name="claude:search" content="Simulatie van een kinetische zandtafel: een stalen kogel trekt groeven door een ronde bak zand en tekent een eindeloze reeks rozetten, spiralen en spirograaflussen die elkaar overschrijven. Je regelt de snelheid, kiest de soort patroon en de lichtkleur en ziet de parameters van het huidige patroon plus het geheugen dat het algoritme nodig heeft. Donkere pagina met de tafel als middelpunt, vergelijkbaar met een Sisyphus-tafel of een spirograaf in zand.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Layout: de tafel is het beeld, links en groot; rechts een smalle kolom met
+   meetwaarden en bediening. Eén donkere wereld, zoals een tafel in een schemerige kamer. */
+:root {
+  color-scheme: dark;
+  --room: #14171c;        /* de kamer */
+  --panel: #1c2027;       /* vlakken */
+  --line: #2c323c;        /* scheidingen */
+  --ink: #e9e4da;         /* tekst */
+  --muted: #98a0ab;       /* bijschrift */
+  --brass: #c9a25e;       /* accent: de messing rand */
+  --glow: #ffd9a0;        /* kleur van het licht, volgt de keuze */
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--room);
+  color: var(--ink);
+  font: 400 15px/1.5 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+main {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 28px 20px 40px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 32px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  main { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-top: 20px; }
+}
+
+/* ---- tafel ---- */
+.stage { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.table {
+  position: relative;
+  width: 100%;
+  max-width: 760px;
+  aspect-ratio: 1;
+  margin: 0 auto;
+  border-radius: 50%;
+  padding: 2.6%;
+  background:
+    radial-gradient(circle at 30% 22%, #5b4630 0%, #3a2b1d 42%, #241a12 100%);
+  box-shadow:
+    0 0 0 1px #000,
+    0 30px 60px -20px rgba(0, 0, 0, .8),
+    0 0 90px -30px var(--glow);
+}
+.well {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #2a241d;
+  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .55);
+}
+.well canvas { display: block; width: 100%; height: 100%; }
+.well::after {            /* de led-ring onder de rand */
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 26px 2px color-mix(in srgb, var(--glow) 34%, transparent),
+              inset 0 0 3px 1px rgba(0, 0, 0, .6);
+  pointer-events: none;
+}
+.ball {
+  position: absolute;
+  width: 1.75%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 34% 30%, #ffffff 0%, #c9ced6 22%, #6d737d 62%, #2b2f36 100%);
+  box-shadow: 1.5px 2.5px 3px rgba(0, 0, 0, .55);
+  pointer-events: none;
+}
+.caption {
+  margin: 0 auto;
+  max-width: 760px;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  font: 400 12.5px/1.4 var(--font-mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- zijkolom ---- */
+aside { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+header h1 {
+  margin: 0 0 6px;
+  font: 700 30px/1.05 var(--font-display);
+  letter-spacing: -.01em;
+  text-wrap: balance;
+}
+header p { margin: 0; color: var(--muted); max-width: 34ch; }
+section h2 {
+  margin: 0 0 10px;
+  font: 500 12px/1 var(--font-mono);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: var(--brass);
+}
+dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  border-top: 1px solid var(--line);
+}
+dt, dd {
+  margin: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+dt { color: var(--muted); padding-right: 16px; }
+dd {
+  text-align: right;
+  font: 400 13.5px/1.6 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.controls { display: flex; flex-direction: column; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field .row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.field label, .field .legend { color: var(--muted); }
+.field output { font: 400 13px/1.4 var(--font-mono); font-variant-numeric: tabular-nums; }
+input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--brass);
+}
+.buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+button {
+  font: 500 14px/1 var(--font-body);
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 14px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--brass); }
+button.primary { background: var(--brass); border-color: var(--brass); color: #1a1408; }
+button.primary:hover { filter: brightness(1.08); }
+:focus-visible { outline: 2px solid var(--glow); outline-offset: 2px; }
+.lights { display: flex; gap: 8px; flex-wrap: wrap; }
+.lights label {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 7px 11px 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+  color: var(--ink);
+  background: var(--panel);
+}
+.lights.plain label { padding: 7px 13px; }
+.field .hint { color: var(--muted); font-size: 12.5px; }
+.lights input { position: absolute; opacity: 0; pointer-events: none; }
+.lights .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--c); }
+.lights label:has(input:checked) { border-color: var(--brass); }
+.lights label:has(input:focus-visible) { outline: 2px solid var(--glow); outline-offset: 2px; }
+.note { margin: 10px 0 0; color: var(--muted); font-size: 13.5px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="stage">
+    <div class="table" id="table">
+      <div class="well">
+        <canvas id="sand" width="720" height="720" role="img" aria-label="Bovenaanzicht van de zandtafel met het patroon dat de kogel trekt"></canvas>
+        <div class="ball" id="ball"></div>
+      </div>
+    </div>
+    <div class="caption">
+      <span id="capLeft">patroon 1</span>
+      <span id="capRight"></span>
+    </div>
+  </div>
+
+  <aside>
+    <header>
+      <h1>Kinetische zandtafel</h1>
+      <p>Een stalen kogel trekt groeven door het zand. Elk patroon wist het vorige en begint waar de kogel bleef liggen.</p>
+    </header>
+
+    <section class="controls" aria-label="Bediening">
+      <h2>Bediening</h2>
+      <div class="field">
+        <div class="row">
+          <label for="speed">Snelheid van de kogel</label>
+          <output id="speedOut" for="speed"></output>
+        </div>
+        <input type="range" id="speed" min="0" max="1000" step="1" value="560">
+      </div>
+      <div class="buttons">
+        <button type="button" class="primary" id="play">Pauze</button>
+        <button type="button" id="finish">Patroon afmaken</button>
+      </div>
+      <div class="field">
+        <div class="row">
+          <span class="legend" id="kindLegend">Soort patroon</span>
+          <span class="hint">vanaf het volgende patroon</span>
+        </div>
+        <div class="lights plain" role="radiogroup" aria-labelledby="kindLegend">
+          <label><input type="radio" name="kind" id="kind-gemengd" value="gemengd" checked>Gemengd</label>
+          <label><input type="radio" name="kind" id="kind-golven" value="golven">Golven</label>
+          <label><input type="radio" name="kind" id="kind-lussen" value="lussen">Lussen</label>
+        </div>
+      </div>
+      <div class="field">
+        <span class="legend" id="lightLegend">Licht</span>
+        <div class="lights" role="radiogroup" aria-labelledby="lightLegend">
+          <label style="--c:#ffd9a0"><input type="radio" name="light" id="light-warm" value="warm" checked><span class="dot"></span>Warm</label>
+          <label style="--c:#b9d4ff"><input type="radio" name="light" id="light-moon" value="moon"><span class="dot"></span>Maanlicht</label>
+          <label style="--c:#ff9a3d"><input type="radio" name="light" id="light-amber" value="amber"><span class="dot"></span>Amber</label>
+        </div>
+      </div>
+    </section>
+
+    <section aria-label="Huidig patroon">
+      <h2>Huidig patroon</h2>
+      <dl>
+        <dt>Vorm</dt><dd id="pShape"></dd>
+        <dt>Lobben</dt><dd id="pLobes"></dd>
+        <dt>Diepte</dt><dd id="pDepth"></dd>
+        <dt>Verdraaiing</dt><dd id="pTwist"></dd>
+        <dt>Tweede golf</dt><dd id="pSecond"></dd>
+        <dt>Richting</dt><dd id="pDir"></dd>
+        <dt>Zaad</dt><dd id="pSeed"></dd>
+      </dl>
+    </section>
+
+    <section aria-label="Wat het algoritme kost">
+      <h2>Wat het kost</h2>
+      <dl>
+        <dt>Zandkaart</dt><dd id="fMap"></dd>
+        <dt>Toestand generator</dt><dd id="fState"></dd>
+        <dt>Werk per stap</dt><dd id="fWork"></dd>
+        <dt>Herhaling na</dt><dd id="fPeriod"></dd>
+      </dl>
+      <p class="note">De zandkaart is één byte hoogte per pixel. Per stap verandert alleen het vierkantje rond de kogel.</p>
+    </section>
+  </aside>
+</main>
+
+<script>
+"use strict";
+/* =====================================================================
+   Kinetische zandtafel
+   Drie losse delen, zo geschreven dat ze één op één naar C over kunnen:
+     1. generator : levert het pad van de kogel (een handvol getallen)
+     2. zand      : hoogtekaart van 1 byte per pixel, de kogel stempelt erin
+     3. licht     : zet hoogte om in kleur, alleen voor het gewijzigde vlak
+   ===================================================================== */
+
+// ---------- afmetingen (alles in pixels van de simulatie) ----------
+const N  = 720;            // zijde van de zandkaart
+const C  = N / 2;          // middelpunt
+const RT = 352;            // straal van de zandbak
+const H0 = 128;            // hoogte van onaangeroerd zand
+const GROOVE_DEPTH = 58;   // hoe diep de kogel onder het oppervlak komt
+const RIDGE_HEIGHT = 30;   // hoe hoog het opgeduwde zand komt
+const R_CREST = 3.9;       // afstand van het midden van de groef tot de kam
+const R_OUT   = 6.5;       // buitenkant van de kam
+const R_ZERO  = R_CREST * Math.sqrt(GROOVE_DEPTH / (GROOVE_DEPTH + RIDGE_HEIGHT));
+const S  = Math.ceil(R_OUT);           // halve zijde van het stempel
+const RP = RT - R_OUT - 2;             // grootste afstand van de kogel tot het midden
+const PITCH_PX = 8.3;                  // afstand tussen twee windingen
+const PITCH_B  = PITCH_PX / RP;        // dezelfde afstand als fractie van de straal
+const TAU = Math.PI * 2;
+
+// ---------- 2. zand ----------
+const H = new Uint8Array(N * N).fill(H0);
+
+// Profiel van de groef als tabel op kwadratische afstand: geen wortel per pixel.
+const Q = 8;
+const LUT_SIZE = Math.ceil((R_OUT + 1) * (R_OUT + 1) * Q) + 1;
+const CARVE = new Uint8Array(LUT_SIZE).fill(255);  // 255 = hier wordt niet gegraven
+const RIDGE = new Uint8Array(LUT_SIZE);            // 0   = hier komt geen kam
+for (let q = 0; q < LUT_SIZE; q++) {
+  const d = Math.sqrt((q + 0.5) / Q);
+  if (d < R_ZERO) {
+    CARVE[q] = Math.round(H0 - GROOVE_DEPTH + (GROOVE_DEPTH + RIDGE_HEIGHT) * (d / R_CREST) ** 2);
+  } else if (d < R_CREST) {
+    RIDGE[q] = Math.round(H0 - GROOVE_DEPTH + (GROOVE_DEPTH + RIDGE_HEIGHT) * (d / R_CREST) ** 2);
+  } else if (d < R_OUT) {
+    const t = 1 - (d - R_CREST) / (R_OUT - R_CREST);
+    RIDGE[q] = Math.round(H0 + RIDGE_HEIGHT * t * t);
+  }
+}
+const R_OUT2 = R_OUT * R_OUT;
+
+// Gewijzigd vlak sinds de laatste keer belichten.
+let dx0 = N, dy0 = N, dx1 = -1, dy1 = -1;
+
+// De kogel op (x, y), onderweg in richting (ux, uy).
+// Binnen de groef: graven (min). Ernaast en ervoor: zand opduwen (max).
+// Achter de kogel wordt niets opgeduwd, anders vult hij zijn eigen groef.
+function stamp(x, y, ux, uy) {
+  const cx = Math.round(x), cy = Math.round(y);
+  const x0 = cx - S, x1 = cx + S, y0 = cy - S, y1 = cy + S;
+  for (let py = y0; py <= y1; py++) {
+    const dy = py - y, row = py * N;
+    for (let px = x0; px <= x1; px++) {
+      const dx = px - x;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= R_OUT2) continue;
+      const q = (d2 * Q) | 0, i = row + px;
+      const c = CARVE[q];
+      if (c !== 255) {
+        if (H[i] > c) H[i] = c;
+      } else {
+        const r = RIDGE[q];
+        if (H[i] < r && (dx * ux + dy * uy > 0 || Math.abs(dx * uy - dy * ux) >= R_ZERO)) H[i] = r;
+      }
+    }
+  }
+  if (x0 < dx0) dx0 = x0;
+  if (y0 < dy0) dy0 = y0;
+  if (x1 > dx1) dx1 = x1;
+  if (y1 > dy1) dy1 = y1;
+}
+
+// ---------- 3. licht ----------
+const canvas = document.getElementById("sand");
+const ctx = canvas.getContext("2d");
+const img = ctx.createImageData(N, N);
+const px32 = new Uint32Array(img.data.buffer);
+const PAL = new Uint32Array(256);
+
+// Per rij het stuk dat binnen de ronde bak valt.
+const spanL = new Int16Array(N), spanR = new Int16Array(N);
+for (let y = 0; y < N; y++) {
+  const dy = y - C + 0.5, w2 = RT * RT - dy * dy;
+  if (w2 <= 0) { spanL[y] = 1; spanR[y] = 0; continue; }
+  const w = Math.sqrt(w2);
+  spanL[y] = Math.max(1, Math.ceil(C - w));
+  spanR[y] = Math.min(N - 2, Math.floor(C + w - 1));
+}
+
+const LIGHTS = {
+  warm:  { stops: [[46, 36, 28], [203, 183, 150], [255, 247, 226]], glow: "#ffd9a0" },
+  moon:  { stops: [[22, 29, 40], [150, 168, 188], [240, 247, 255]], glow: "#b9d4ff" },
+  amber: { stops: [[40, 18, 6],  [206, 134, 52],  [255, 232, 170]], glow: "#ff9a3d" },
+};
+function setLight(name) {
+  const L = LIGHTS[name] || LIGHTS.warm;
+  for (let s = 0; s < 256; s++) {
+    const a = s < 128 ? L.stops[0] : L.stops[1];
+    const b = s < 128 ? L.stops[1] : L.stops[2];
+    const t = s < 128 ? s / 128 : (s - 128) / 127;
+    const r = a[0] + (b[0] - a[0]) * t, g = a[1] + (b[1] - a[1]) * t, bl = a[2] + (b[2] - a[2]) * t;
+    PAL[s] = (255 << 24) | (bl << 16) | (g << 8) | r;
+  }
+  document.documentElement.style.setProperty("--glow", L.glow);
+  dx0 = 0; dy0 = 0; dx1 = N - 1; dy1 = N - 1;
+}
+
+// Kleur = helling in de richting van het licht + een beetje hoogte + korrel.
+// Het licht komt van linksboven, met een aandeel vanaf de rand (de led-ring).
+const LIGHT_X = -0.55, LIGHT_Y = -0.70, RIM = 0.55, SLOPE = 1.15, LIFT = 0.55;
+function relight() {
+  if (dx1 < dx0) return;
+  const x0 = Math.max(1, dx0 - 1), x1 = Math.min(N - 2, dx1 + 1);
+  const y0 = Math.max(1, dy0 - 1), y1 = Math.min(N - 2, dy1 + 1);
+  for (let y = y0; y <= y1; y++) {
+    const a = Math.max(x0, spanL[y]), b = Math.min(x1, spanR[y]);
+    const ly = (LIGHT_Y + RIM * (y - C) / RT) * SLOPE;
+    for (let x = a, i = y * N + a; x <= b; x++, i++) {
+      const lx = (LIGHT_X + RIM * (x - C) / RT) * SLOPE;
+      const gx = H[i + 1] - H[i - 1], gy = H[i + N] - H[i - N];
+      let n = (x * 374761393 + y * 668265263) | 0;          // korrel zonder geheugen
+      n = Math.imul(n ^ (n >>> 13), 1274126177);
+      let s = 128 + (H[i] - H0) * LIFT - gx * lx - gy * ly + ((n >>> 24) & 15) - 7;
+      px32[i] = PAL[s < 0 ? 0 : s > 255 ? 255 : s | 0];
+    }
+  }
+  ctx.putImageData(img, 0, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+  dx0 = N; dy0 = N; dx1 = -1; dy1 = -1;
+}
+
+// ---------- 1. generator ----------
+// xorshift32: vier bytes toestand, herhaalt na 2^32 - 1 trekkingen.
+let rng = 1;
+function rnd() {
+  rng ^= rng << 13; rng >>>= 0;
+  rng ^= rng >>> 17;
+  rng ^= rng << 5;  rng >>>= 0;
+  return rng / 4294967296;
+}
+const pick = (list) => list[(rnd() * list.length) | 0];
+
+const SHAPES = ["golf", "bloem", "ster"];
+let sc = null;            // parameters van het huidige patroon
+let sceneNo = 0;
+let theta = 0;            // hoek van de kogel
+let b = 0;                // straal van de buitenste punt van de winding, 0 = midden
+let bx = C, by = C;       // plek van de kogel
+let ux = 1, uy = 0;       // rijrichting
+let travelled = 0;        // afgelegde pixels in dit patroon
+
+// Elk patroon is een spiraal van het midden naar de rand of terug, waarvan de
+// straal golft:  rho = b * (1 - m * (1 - golf) / 2).
+// De toppen van de golf schuiven per winding precies één groefbreedte op, de
+// dalen minder. Zo raakt elke plek zand overschreven en blijft er niets liggen.
+function newScene() {
+  sceneNo++;
+  const outward = b < 0.5;
+  const q = rnd() < 0.2 ? 2 : 1;                       // 2 = om en om verspringende lobben
+  const loops = kind === "lussen" || (kind === "gemengd" && rnd() < 0.4);
+  let base, n1, shape, m0, tau = 0, sigma = 1;
+  if (loops) {
+    // Lussen: naast de golf op de straal schuift de kogel ook heen en weer langs
+    // de cirkel (tau). Is die beweging groter dan de voorwaartse, dan loopt hij
+    // een stukje terug en kruist hij zijn eigen spoor, zoals in een spirograaf.
+    sigma = rnd() < 0.5 ? 1 : -1;                      // +1 = lus aan de binnenkant, -1 = aan de punt
+    tau = 0.75 + rnd() * 0.6;
+    const lam = 1.25 + rnd() * 1.5;                    // 1 = nog net geen lus, hoger = grotere lus
+    base = sigma > 0 ? pick([2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12]) : pick([5, 6, 7, 8, 9, 10, 12]);
+    n1 = q === 2 ? base + 0.5 : base;
+    shape = 0;
+    m0 = Math.min(0.62, sigma > 0 ? lam / (n1 * tau / 2 + lam) : 2 * lam / (n1 * tau));
+  } else {
+    base = pick([1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10, 12]);
+    n1 = q === 2 ? base + 0.5 : base;
+    shape = (rnd() * 3) | 0;
+    m0 = 0.14 + rnd() * rnd() * 0.5 + (n1 < 3 ? 0.1 : 0);
+  }
+  // tweede golf bovenop de eerste
+  let c = 0, n2 = 0;
+  if (rnd() < (loops ? 0.3 : 0.6)) {
+    c = loops ? 0.08 + rnd() * 0.2 : 0.12 + rnd() * 0.33;
+    n2 = pick([1, 1, 2, base * 2, base * 3, base + 1, Math.max(1, base - 1)]);
+    if (q === 2 && rnd() < 0.5) n2 += 0.5;
+  }
+  // ademen: de diepte van de golf verandert langzaam met de straal
+  const f = 0.5 + rnd() * 2.5;
+  let e = rnd() < 0.7 ? rnd() * (loops ? 0.5 : 0.9) : 0;
+  // einde bij de rand: rond afwerken, of de lobben tegen de rand laten lopen
+  const over = rnd() < 0.5 ? 0 : 0.06 + rnd() * (loops ? 0.4 : 0.22);
+  const bEnd = 1 + over;
+  const mEnd = 1 - 1 / bEnd;
+  const bTaper = bEnd * (0.45 + rnd() * 0.35);
+  // verdraaiing per winding, begrensd zodat de windingen aaneen blijven sluiten
+  const reach = tau > 1 ? tau : 1;      // grootste uitwijking per eenheid diepte
+  const budget = 0.7 * PITCH_B / q / (Math.PI * m0 * bEnd * reach);
+  const twisted = rnd() < 0.75;
+  const eps1 = twisted ? (rnd() * 2 - 1) * budget : 0;
+  const eps2 = c > 0 ? (rnd() * 2 - 1) * budget : 0;
+
+  theta = theta % TAU;
+  sc = {
+    q, n1, n2, shape, m0, c, e, f, bEnd, mEnd, bTaper, eps1, eps2, tau, sigma, reach,
+    k1: n1 + eps1,
+    k2: n2 + eps2,
+    ph1: rnd() * TAU,
+    ph2: rnd() * TAU,
+    psi: rnd() * TAU,
+    dir: rnd() < 0.5 ? 1 : -1,          // draairichting
+    bdir: outward ? 1 : -1,             // naar buiten of naar binnen
+    epsSum: Math.abs(eps1) * (1 - c) + Math.abs(eps2) * c,
+    ds: 0.02,                           // hoekstap, past zich aan
+  };
+  b = outward ? 0 : bEnd;
+  travelled = 0;
+  showScene();
+}
+
+function depth(bb) {
+  let m = sc.m0 * (1 - sc.e * (0.5 + 0.5 * Math.sin(TAU * sc.f * bb + sc.psi)));
+  if (bb > sc.bTaper) {
+    let t = (bb - sc.bTaper) / (sc.bEnd - sc.bTaper);
+    if (t > 1) t = 1;
+    t = t * t * (3 - 2 * t);
+    m += (Math.min(m, sc.mEnd) - m) * t;
+  }
+  return m;
+}
+
+// Plek van de kogel bij hoek th en spiraalstraal bb, in (ox, oy).
+// In het meedraaiende stelsel is dat b * (gr, gt): gr langs de straal, gt dwars erop.
+// De lengte van (gr, gt) is nooit groter dan b, dus de buitenste punt blijft op b.
+let ox = C, oy = C;
+function posAt(th, bb) {
+  const p = sc.k1 * th + sc.ph1;
+  const m = depth(bb);
+  let s;
+  if (sc.shape === 0) s = Math.sin(p);                       // golf
+  else if (sc.shape === 1) s = 2 * Math.abs(Math.sin(p * 0.5)) - 1;   // bloem: ronde toppen, scherpe dalen
+  else s = 1 - 2 * Math.abs(Math.sin(p * 0.5));                       // ster: scherpe toppen
+  let gt = sc.tau > 0 ? -sc.sigma * sc.tau * 0.5 * m * Math.cos(p) : 0;
+  if (sc.c > 0) {
+    s = s * (1 - sc.c) + sc.c * Math.sin(sc.k2 * th + sc.ph2);
+    gt *= 1 - sc.c;
+  }
+  let gr = bb * (1 - m * (1 - s) * 0.5);
+  gt *= bb;
+  const r2 = gr * gr + gt * gt;
+  if (r2 > 1) { const k = 1 / Math.sqrt(r2); gr *= k; gt *= k; }      // tegen de rand
+  const co = Math.cos(th), si = Math.sin(th);
+  ox = C + RP * (gr * co - gt * si);
+  oy = C + RP * (gr * si + gt * co);
+}
+
+// Eén stap: de kogel schuift ongeveer één pixel op. Geeft de afgelegde afstand terug.
+function step() {
+  // hoeveel b per radiaal mag groeien zonder dat er zand tussen twee windingen blijft liggen
+  const m = depth(b);
+  const dm = (depth(b + 0.004) - m) / 0.004;
+  let room = PITCH_B / sc.q - b * m * Math.PI * sc.epsSum * sc.reach;
+  if (room < 0.25 * PITCH_B / sc.q) room = 0.25 * PITCH_B / sc.q;
+  const grow = sc.tau > 0 ? 1 + b * Math.abs(dm) * sc.reach : 1 - m - b * dm;
+  const dbdth = room / (grow > 1 ? grow : 1) / TAU;
+
+  let ds = sc.ds, th2, b2, x2, y2, dist;
+  for (let k = 0; k < 12; k++) {
+    th2 = theta + sc.dir * ds;
+    b2 = b + sc.bdir * dbdth * ds;
+    posAt(th2, b2);
+    x2 = ox; y2 = oy;
+    dist = Math.hypot(x2 - bx, y2 - by);
+    if (dist <= 1.5 || ds < 2e-5) break;
+    ds *= 0.5;
+  }
+  sc.ds = Math.min(0.1, Math.max(2e-5, dist > 0.02 ? ds / dist : ds * 2));
+  if (dist > 0.05) { ux = (x2 - bx) / dist; uy = (y2 - by) / dist; }
+  theta = th2; b = b2; bx = x2; by = y2;
+  stamp(bx, by, ux, uy);
+  travelled += dist;
+  if ((sc.bdir > 0 && b >= sc.bEnd) || (sc.bdir < 0 && b <= 0)) {
+    b = sc.bdir > 0 ? sc.bEnd : 0;
+    newScene();
+  }
+  return dist;
+}
+
+// ---------- pagina ----------
+const $ = (id) => document.getElementById(id);
+const nf = (v, d) => v.toLocaleString("nl-NL", { minimumFractionDigits: d, maximumFractionDigits: d });
+const ballEl = $("ball");
+let seed0 = 1;
+let paused = false;
+let speed = 300;          // pixels per seconde
+let light = "warm";
+let kind = "gemengd";     // welke soort patronen de generator mag kiezen
+
+function showScene() {
+  $("pShape").textContent = sc.tau > 0 ? (sc.sigma > 0 ? "lussen naar binnen" : "lussen aan de punten") : SHAPES[sc.shape];
+  $("pLobes").textContent = nf(sc.n1, sc.q === 2 ? 1 : 0) + (sc.q === 2 ? " (om en om)" : "");
+  $("pDepth").textContent = nf(sc.m0 * 100, 0) + "% van de straal" ;
+  $("pTwist").textContent = sc.eps1 === 0 ? "geen" : nf(sc.eps1 * 360 / sc.n1, 2) + "° per winding";
+  $("pSecond").textContent = sc.c > 0 ? nf(sc.n2, sc.n2 % 1 ? 1 : 0) + (sc.n2 === 1 ? " lob, " : " lobben, ") + nf(sc.c * 100, 0) + "%" : "geen";
+  $("pDir").textContent = sc.bdir > 0 ? "van midden naar rand" : "van rand naar midden";
+  $("pSeed").textContent = String(seed0);
+}
+
+function progress() {     // deel van het oppervlak dat dit patroon al heeft bestreken
+  const a = Math.min(1, b / sc.bEnd) ** 2;
+  return sc.bdir > 0 ? a : 1 - a;
+}
+
+function showStatus() {
+  const p = progress();
+  $("capLeft").textContent = "patroon " + sceneNo + " · " + nf(p * 100, 0) + "% getekend";
+  let right = "";
+  if (p > 0.04 && p < 1 && speed > 0) {
+    const left = travelled * (1 - p) / p / speed;
+    right = left < 90 ? "nog ± " + Math.round(left) + " s"
+          : left < 5400 ? "nog ± " + Math.round(left / 60) + " min"
+          : "nog ± " + nf(left / 3600, 1) + " uur";
+  }
+  $("capRight").textContent = right;
+  ballEl.style.left = (bx + 0.5) / N * 100 + "%";
+  ballEl.style.top = (by + 0.5) / N * 100 + "%";
+}
+
+function speedFromSlider(v) { return 2 * Math.pow(30000, v / 1000); }   // 2 tot 60.000 px/s
+function sliderFromSpeed(s) { return Math.round(1000 * Math.log(s / 2) / Math.log(30000)); }
+function showSpeed() {
+  $("speedOut").textContent = (speed < 20 ? nf(speed, 1) : nf(Math.round(speed), 0)) + " px/s";
+}
+
+function finishScene() {
+  const n = sceneNo;
+  let guard = 3e6;
+  while (sceneNo === n && guard-- > 0) step();
+}
+
+let last = 0, budget = 0, statusAt = 0;
+function frame(t) {
+  const dt = Math.min(0.1, (t - last) / 1000 || 0);
+  last = t;
+  if (!paused) {
+    budget += speed * dt;
+    let cap = 4000;
+    while (budget > 0 && cap-- > 0) budget -= Math.max(0.2, step());
+    if (budget > 0) budget = 0;
+  }
+  relight();
+  if (t - statusAt > 120) { statusAt = t; showStatus(); }
+  else { ballEl.style.left = (bx + 0.5) / N * 100 + "%"; ballEl.style.top = (by + 0.5) / N * 100 + "%"; }
+  requestAnimationFrame(frame);
+}
+
+function setPaused(p) {
+  paused = p;
+  $("play").textContent = paused ? "Verder" : "Pauze";
+}
+
+function start(saved) {
+  saved = saved || {};
+  const m = /^#?zaad-(\d+)$/.exec(location.hash);
+  seed0 = (m ? Number(m[1]) : saved.seed || (Date.now() ^ (Math.random() * 4294967296))) >>> 0 || 1;
+  rng = seed0;
+  for (let i = 0; i < 8; i++) rnd();
+  speed = saved.speed || speedFromSlider(Number($("speed").value));
+  light = LIGHTS[saved.light] ? saved.light : "warm";
+  kind = ["gemengd", "golven", "lussen"].includes(saved.kind) ? saved.kind : "gemengd";
+  $("kind-" + kind).checked = true;
+  $("speed").value = sliderFromSpeed(speed);
+  $("light-" + light).checked = true;
+
+  setLight(light);
+  newScene();
+  finishScene();          // open met een tafel waar al een patroon in ligt
+  showSpeed();
+  showStatus();
+  relight();
+
+  $("fMap").textContent = nf(Math.round(N * N / 1024), 0) + " kB (" + N + " × " + N + ")";
+  $("fState").textContent = "± 100 bytes";
+  $("fWork").textContent = (2 * S + 1) ** 2 + " pixels";
+  $("fPeriod").textContent = "ruim 180 miljoen patronen";
+
+  $("speed").addEventListener("input", (ev) => { speed = speedFromSlider(Number(ev.target.value)); showSpeed(); });
+  $("play").addEventListener("click", () => setPaused(!paused));
+  $("finish").addEventListener("click", () => { finishScene(); showStatus(); });
+  for (const el of document.querySelectorAll('input[name="light"]')) {
+    el.addEventListener("change", () => { light = el.value; setLight(light); });
+  }
+  for (const el of document.querySelectorAll('input[name="kind"]')) {
+    el.addEventListener("change", () => { kind = el.value; });
+  }
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) setPaused(true);
+  requestAnimationFrame(frame);
+}
+
+const hot = window.claude && window.claude.hot;
+if (hot && hot.snapshot) hot.snapshot(() => ({ seed: seed0, speed, light, kind }));
+if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
+</script>
+</body>
+</html>
