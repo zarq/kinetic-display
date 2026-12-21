@@ -5,9 +5,9 @@ bak zand en tekent een eindeloze reeks patronen die elkaar overschrijven.
 Het idee komt van de zandtafels waarin een magneet onder het blad een kogel
 door het zand stuurt.
 
-Dit is een proefversie voor de browser. Het doel is het beeld op een digitaal
-fotolijstje te krijgen: een Pix-Star van 10 inch met een scherm van
-1024 × 768. Het beeld in de browser is daarom precies 1024 × 768 pixels.
+Dit is een proefversie voor de browser. Het doel is het algoritme op een
+digitaal fotolijstje te laten draaien: een Pix-Star van 10 inch met een scherm
+van 1024 × 768. Het beeld in de browser is daarom precies 1024 × 768 pixels.
 
 ## Bekijken
 
@@ -59,39 +59,59 @@ de reeks was gebleven.
 
 ## Het lijstje
 
-Wat ik over de Pix-Star heb kunnen vinden, met de bron erbij. Niets hiervan
-is op het lijstje zelf getest.
+Een Pix-Star van 10 inch met een scherm van 1024 × 768.
 
-- Het lijstje is een gesloten apparaat. Het toont foto's en video's en heeft
-  geen manier om eigen software te installeren.
-- De [specificaties](https://pix-star.com/specifications) van het huidige
-  model van 10 inch (LUX 10) noemen een ARM A133 met vier kernen, 512 MB
-  werkgeheugen, 16 GB opslag, een USB-poort en een SD-kaartlezer. Een ouder
-  model kan minder hebben.
-- Foto's: onder meer JPEG, PNG, GIF en BMP. Video: onder meer MP4.
-- De diavoorstelling kent volgens de handleiding van Pix-Star tussenpozen van
-  2 seconden tot 12 uur.
-- Een [blog uit 2016](https://abhinavnarain.wordpress.com/2016/04/17/hacking-iot-devices/)
-  beschrijft hoe iemand via de seriële poort op de printplaat een Linux-shell
-  kreeg en eigen programma's vanaf een USB-stick kon starten. Het model staat
-  er niet bij.
+### Wat er op het moederbord staat
 
-Daaruit volgen drie routes.
+Afgelezen van foto's van de print. Niets hiervan is elektrisch gemeten.
 
-1. **Losse beelden.** De patronen vooraf doorrekenen en als genummerde foto's
-   op een USB-stick of SD-kaart zetten. Het lijstje toont ze als
-   diavoorstelling. Geen ingreep in het lijstje nodig.
-2. **Video.** Hetzelfde, maar als MP4. Vloeiender, met een eindige lengte.
-3. **Eigen programma op het lijstje.** Alleen via de seriële poort, met de
-   kans dat het lijstje onbruikbaar wordt. Dit is de enige route waarbij het
-   algoritme op het lijstje zelf draait en zich nooit herhaalt.
+| Onderdeel | Opschrift | Betekenis |
+| --- | --- | --- |
+| Print | `A33_FRAME_NEW_V3.4`, `2018.11.22`, `RCX.2040` | ontwerp rond de Allwinner A33 |
+| Processor (U2) | Allwinner, `L3130BA 63P4` | volgens de naam van de print een A33: vier Cortex-A7-kernen |
+| Voedingschip (U3) | `AXP223` | de vaste metgezel van de A33 |
+| Werkgeheugen (U1) | Samsung `K4B4G1646E-BYMA` | 4 Gbit DDR3, dus 512 MB |
+| Opslag (U4) | Samsung `KLM8G1GETF-B041` | 8 GB eMMC |
+| Wifi (U27) | AMPAK `AP6236` | wifi op 2,4 GHz en bluetooth |
+| J12 | `UART2`, vier gaatjes, niet bestukt | seriële poort |
+| Verder | SD-kaartlezer (J7), USB-A (J10), koptelefoonuitgang (J13), knoopcel voor de klok (BT1), zeven knoppen | |
+
+### Wat dat betekent
+
+- Het lijstje is ruim sterk genoeg. De zandkaart van 768 kB is een fractie van
+  de 512 MB werkgeheugen, en de processor heeft aan één stap per beeld niets
+  te doen.
+- De opstartcode van Allwinner-processors zoekt eerst op de SD-kaart naar een
+  opstartbaar systeem en pas daarna op de interne opslag
+  ([documentatie van U-Boot](https://docs.u-boot-project.org/en/latest/board/allwinner/sunxi.html)).
+  Als de kaartlezer op de eerste kaartaansluiting van de processor zit, start
+  een eigen Linux vanaf een SD-kaart zonder dat de interne opslag verandert.
+  Dat is nog niet geprobeerd.
+- Voor een ander lijstje met een A33 bestaat dit al:
+  [vphoto-frame-linux](https://github.com/whybutter/vphoto-frame-linux) start
+  een gewone Linux-kernel vanaf een microSD-kaart en laat de interne opslag
+  ongemoeid. Die print en dat scherm zijn anders, dus het is een voorbeeld en
+  geen kant-en-klare oplossing.
+- Op de A33 kunnen de pinnen PB0 en PB1 zowel UART2 als de console (UART0)
+  zijn. De aansluiting J12 is daarom een goede kandidaat voor de
+  opstartmeldingen.
+
+### Wat nog onbekend is
+
+- Welk systeem er nu op draait (Android of een kale Linux).
+- Hoe het scherm is aangesloten (LVDS of parallel RGB) en hoe de
+  achtergrondverlichting wordt geschakeld. Een eigen Linux heeft die gegevens
+  nodig; ze staan in de instellingen van het bestaande systeem.
+- Of J12 werkelijk de console is, en op welke spanning.
 
 ## Nog te doen
 
 - De generator gebruikt per stap een paar sinusberekeningen in drijvende
   komma. Of dat een opzoektabel moet worden, hangt af van de processor van
   het lijstje.
-- Een route naar het lijstje kiezen en die op het lijstje zelf testen.
+- De opstartmeldingen van het lijstje uitlezen via J12.
+- Proberen of het lijstje vanaf een SD-kaart opstart.
+- De simulatie omzetten naar een programma dat op het lijstje draait.
 - De kogel wordt nu door de pagina getekend en zit niet in het beeld zelf.
   Voor losse beelden of video moet hij in het beeld komen.
 - Bij luspatronen blijven de lussen in het eindbeeld niet staan, omdat latere
