@@ -5,9 +5,11 @@ bak zand en tekent een eindeloze reeks patronen die elkaar overschrijven.
 Het idee komt van de zandtafels waarin een magneet onder het blad een kogel
 door het zand stuurt.
 
-Dit is een proefversie voor de browser. Het doel is het algoritme op een
+Het begon als proefversie voor de browser, met als doel het algoritme op een
 digitaal fotolijstje te laten draaien: een Pix-Star van 10 inch met een scherm
 van 1024 × 768. Het beeld in de browser is daarom precies 1024 × 768 pixels.
+Inmiddels draait het daar: `frame/` is dezelfde simulatie in C
+([frame/README.md](frame/README.md)).
 
 ## Bekijken
 
@@ -41,6 +43,16 @@ kunnen.
    groef met opgeduwde randen in.
 3. **Licht.** Zet de helling van het zand om in een kleur uit een tabel van
    256 tinten, alleen voor het vlak dat is gewijzigd.
+
+## Op het lijstje
+
+`frame/zandtafel.c` volgt het script van de pagina deel voor deel en tekent
+voor dezelfde instellingen dezelfde hoogtekaart, bit voor bit (`make -C frame
+check`). Het systeem op de SD-kaart komt uit
+[vphoto-frame-linux](https://github.com/zarq/vphoto-frame-linux), branch
+`pixstar`, dat deze repository als submodule opneemt. `frame/deploy.sh` zet
+een nieuwe versie op een draaiend lijstje, zonder de kaart opnieuw te
+schrijven.
 
 ## Wat het kost
 
@@ -84,9 +96,9 @@ Afgelezen van foto's van de print. Niets hiervan is elektrisch gemeten.
 - De opstartcode van Allwinner-processors zoekt eerst op de SD-kaart naar een
   opstartbaar systeem en pas daarna op de interne opslag
   ([documentatie van U-Boot](https://docs.u-boot-project.org/en/latest/board/allwinner/sunxi.html)).
-  Als de kaartlezer op de eerste kaartaansluiting van de processor zit, start
-  een eigen Linux vanaf een SD-kaart zonder dat de interne opslag verandert.
-  Dat is nog niet geprobeerd.
+  De kaartlezer zit op de eerste kaartaansluiting, en een eigen Linux start
+  vanaf de SD-kaart zonder dat de interne opslag verandert: die schakelt het
+  systeem op de kaart niet eens in.
 - Voor een ander lijstje met een A33 bestaat dit al:
   [vphoto-frame-linux](https://github.com/whybutter/vphoto-frame-linux) start
   een gewone Linux-kernel vanaf een microSD-kaart en laat de interne opslag
@@ -96,24 +108,21 @@ Afgelezen van foto's van de print. Niets hiervan is elektrisch gemeten.
   zijn. De aansluiting J12 is daarom een goede kandidaat voor de
   opstartmeldingen.
 
+Uit de instellingen van het bestaande systeem, en op het lijstje beproefd:
+het scherm hangt aan LVDS (18 bits, 1024 × 768). De achtergrondverlichting
+gaat aan met PL5 en wordt gedimd met PWM0 op PH0, hoog is licht.
+
 ### Wat nog onbekend is
 
 - Welk systeem er nu op draait (Android of een kale Linux).
-- Hoe het scherm is aangesloten (LVDS of parallel RGB) en hoe de
-  achtergrondverlichting wordt geschakeld. Een eigen Linux heeft die gegevens
-  nodig; ze staan in de instellingen van het bestaande systeem.
 - Of J12 werkelijk de console is, en op welke spanning.
 
 ## Nog te doen
 
-- De generator gebruikt per stap een paar sinusberekeningen in drijvende
-  komma. Of dat een opzoektabel moet worden, hangt af van de processor van
-  het lijstje.
 - De opstartmeldingen van het lijstje uitlezen via J12.
-- Proberen of het lijstje vanaf een SD-kaart opstart.
-- De simulatie omzetten naar een programma dat op het lijstje draait.
-- De kogel wordt nu door de pagina getekend en zit niet in het beeld zelf.
-  Voor losse beelden of video moet hij in het beeld komen.
+- Op de pagina wordt de kogel apart getekend en zit hij niet in het beeld
+  zelf. Het C-programma tekent hem wel in het beeld (`--dump --ball` voor
+  losse beelden).
 - Bij luspatronen blijven de lussen in het eindbeeld niet staan, omdat latere
   windingen erdoorheen snijden. Een variant met een wisronde en wijder
   liggende windingen zou ze wel bewaren.

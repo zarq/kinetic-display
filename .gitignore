@@ -1,0 +1,5 @@
+# frame/: what make and deploy.sh build
+/frame/zandtafel
+/frame/out/
+*.ppm
+*.ppm.h
