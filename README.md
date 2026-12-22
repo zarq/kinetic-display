@@ -59,7 +59,7 @@ schrijven.
 `concepten/kaleidoscoop.html` onderzoekt een andere generator: een motief ligt
 vast in één segment van 90°, 60°, 45° of 30° en wordt rondom gespiegeld of
 gedraaid. Dat geeft hoekige vormen die met golven op een spiraal niet kunnen.
-De pagina laat zes concepten zien in hetzelfde zand en licht, standaard met de
+De pagina laat vijf concepten zien in hetzelfde zand en licht, standaard met de
 spoorbreedte van het lijstje (2×). De simulatie en het C-programma zijn niet
 veranderd.
 
@@ -71,10 +71,13 @@ lijstje kost bij 30 pixels per seconde:
 | --- | --- | --- | --- |
 | Ster in ster | 49.000 px | 27 min | wist vanzelf, 0,2% blijft liggen |
 | Facetten | 57.000 px | 32 min | wist vanzelf |
-| Doolhof | 30.000 px | 17 min | wist vanzelf, 1% blijft liggen |
-| Wervels | 79.000 px | 44 min | strijkt eerst glad |
+| Wervels | 82.000 px | 46 min | strijkt eerst glad |
 | Sterrenvlecht | 54.000 px | 30 min | strijkt eerst glad |
-| IJskristal | 41.000 px | 23 min | strijkt eerst glad |
+| IJskristal | 48.000 px | 27 min | strijkt eerst glad |
+
+Een doolhof, met de kogel om een willekeurige boom heen, is geprobeerd en
+afgevallen: te chaotisch. Bij wervels en ijskristal vult de generator zelf de
+lege plekken op, zodat elke variant het vlak vult.
 
 Een variant heeft een vast adres, bijvoorbeeld
 `concepten/kaleidoscoop.html#facetten-45-spiegel-2`.
