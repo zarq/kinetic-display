@@ -1,20 +1,51 @@
 # kinetic-display
 
-Een kinetische zandtafel in software: een stalen kogel trekt groeven door een
-bak zand en tekent een eindeloze reeks patronen die elkaar overschrijven.
-Het idee komt van de zandtafels waarin een magneet onder het blad een kogel
-door het zand stuurt.
+Een kinetische zandtafel in software. Een stalen kogel trekt groeven door een
+bak zand en tekent een eindeloze reeks patronen, elk over het vorige heen. Het
+idee komt van de zandtafels waarin een magneet onder het blad een kogel door
+het zand stuurt.
 
-Het begon als proefversie voor de browser, met als doel het algoritme op een
-digitaal fotolijstje te laten draaien: een Pix-Star van 10 inch met een scherm
-van 1024 × 768. Het beeld in de browser is daarom precies 1024 × 768 pixels.
-Inmiddels draait het daar: `frame/` is dezelfde simulatie in C
-([frame/README.md](frame/README.md)).
+<p align="center">
+  <img src="docs/afbeeldingen/zandtafel.gif" width="480" alt="De kogel tekent een zespuntige vlecht over een ouder patroon heen">
+  <br>
+  <em>Eén patroon, versneld. Op het lijstje doet de kogel hier een kwartier over.</em>
+</p>
+
+Het draait op twee plekken, met dezelfde patronen:
+
+- **in de browser:** open `index.html`, zonder installatie of bouwstap
+- **op een digitaal fotolijstje:** een Pix-Star van 10 inch, met een programma in
+  C dat het scherm rechtstreeks aanstuurt ([frame/README.md](frame/README.md))
+
+## Wat het tekent
+
+Zes soorten patronen wisselen elkaar af in willekeurige volgorde. Van elk
+patroon worden ook alle maten en hoeken geloot, dus je ziet vrijwel nooit twee
+keer hetzelfde.
+
+| Golven | Lussen | Ster in ster | Facetten |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/afbeeldingen/golven.jpg" width="190" alt="Golven rond het midden"> | <img src="docs/afbeeldingen/lussen.jpg" width="190" alt="Een bloem van lussen"> | <img src="docs/afbeeldingen/ster.jpg" width="190" alt="Een hoekige spiraal in stervorm"> | <img src="docs/afbeeldingen/facetten.jpg" width="190" alt="Gearceerde vlakken"> |
+
+| Wervels | Sterrenvlecht | IJskristal | Nog een ijskristal |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/afbeeldingen/wervels.jpg" width="190" alt="Ingedraaide veelhoeken"> | <img src="docs/afbeeldingen/vlecht.jpg" width="190" alt="Banden die over elkaar heen liggen"> | <img src="docs/afbeeldingen/ijskristal.jpg" width="190" alt="Een ijskristal met zes armen"> | <img src="docs/afbeeldingen/ijskristal-2.jpg" width="190" alt="Een ijskristal met vier armen"> |
+
+Golven en lussen zijn samen één soort: een spiraal waarvan de straal golft. De
+andere vijf werken als een [kaleidoscoop](#kaleidoscoop).
+
+Het zand kan ook het hele scherm vullen, en er zijn drie kleuren licht:
+
+| Amber | Warm | Maanlicht |
+| :---: | :---: | :---: |
+| <img src="docs/afbeeldingen/vol-amber.jpg" width="260" alt="Wervels, schermvullend in amber licht"> | <img src="docs/afbeeldingen/vol-warm.jpg" width="260" alt="Sterrenvlecht, schermvullend in warm licht"> | <img src="docs/afbeeldingen/vol-maan.jpg" width="260" alt="Golven, schermvullend in maanlicht"> |
 
 ## Bekijken
 
 Open `index.html` in een browser. Er is geen bouwstap en er zijn geen
 afhankelijkheden, op de lettertypen van Google Fonts na.
+
+![De pagina: links het scherm van het lijstje, rechts de bediening](docs/afbeeldingen/pagina.jpg)
 
 - **Snelheid van de kogel:** van 2 tot 60.000 pixels per seconde.
 - **Patroon afmaken:** rekent het lopende patroon in één keer door.
@@ -48,6 +79,10 @@ kunnen.
    256 tinten, alleen voor het vlak dat is gewijzigd.
 
 ## Op het lijstje
+
+Het begon als proefversie voor de browser, met als doel het algoritme op een
+Pix-Star te laten draaien. Het beeld in de browser is daarom precies zo groot
+als het scherm van dat lijstje: 1024 × 768 pixels.
 
 `frame/zandtafel.c` volgt het script van de pagina deel voor deel en tekent
 voor dezelfde instellingen dezelfde patronen, golven zelfs bit voor bit (`make

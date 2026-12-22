@@ -127,6 +127,14 @@ zandtafel --version
 | `--dump` | geen scherm: N hele patronen tekenen en het beeld wegschrijven, met `FILE.ppm.h` (de hoogtekaart) |
 | `--ball`, `--osd` | bij `--dump`: de kogel, of een tekstvak, in het beeld |
 
+De patronen in de [README](../README.md) zijn zo gemaakt, en dus na te maken:
+
+```sh
+make
+./zandtafel --dump vlecht.ppm --seed 3 --scenes 8 --ball
+./zandtafel --dump vol.ppm --seed 7 --scenes 3 --bak vol --ball
+```
+
 ## Naast de pagina gelegd
 
 De generator trekt uit dezelfde xorshift32-reeks als de pagina, dus het
