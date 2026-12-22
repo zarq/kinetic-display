@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kaleidoscoop in zand</title>
+<meta name="claude:search" content="Proefpagina met zes concepten voor een kinetische zandtafel waarin een motief in één cirkelsegment steeds wordt gespiegeld of gedraaid, zoals in een kaleidoscoop. Je kiest een concept, een segment van 90, 60, 45 of 30 graden en een variant, en de breedte van het spoor, en laat de kogel het patroon tekenen. Donkere pagina met een groot zandbeeld en een overzicht van 24 kleine zandschijven: sterren, facetten, doolhoven, wervels, sterrenvlechten en ijskristallen.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Zelfde wereld als de simulatie in ../index.html: een tafel in een schemerige kamer. */
+:root {
+  color-scheme: dark;
+  --room: #14171c; --panel: #1c2027; --line: #2c323c;
+  --ink: #e9e4da; --muted: #a3abb6; --brass: #c9a25e; --glow: #ffd9a0;
+  --display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--room); color: var(--ink); font: 400 16px/1.5 var(--body); overflow-x: clip; }
+main, .overview { max-width: 1400px; margin: 0 auto; padding: 28px 20px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 32px; align-items: start; }
+h1 { margin: 0 0 8px; font: 700 32px/1.05 var(--display); text-wrap: balance; }
+h2 { margin: 0 0 6px; font: 700 26px/1.1 var(--display); }
+h3 { margin: 0 0 4px; font: 500 19px/1.2 var(--display); }
+p { margin: 0; max-width: 66ch; }
+.soft { color: var(--muted); }
+
+.table { border-radius: 10px; padding: 1.9%; background: linear-gradient(160deg, #26282d, #0c0d10 55%, #17181c);
+  box-shadow: 0 0 0 1px #000, 0 30px 60px -20px rgba(0,0,0,.8), 0 0 110px -40px var(--glow); }
+.well { position: relative; aspect-ratio: 4 / 3; overflow: hidden; background: #0f1216; }
+.well canvas, .well svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.ball { position: absolute; width: 1.25%; aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none;
+  background: radial-gradient(circle at 34% 30%, #fff 0%, #c9ced6 22%, #6d737d 62%, #2b2f36 100%); box-shadow: 1.5px 2.5px 3px rgba(0,0,0,.55); }
+.caption { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; font: 400 13px/1.4 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+#code { color: var(--ink); user-select: all; }
+.table { scroll-margin-top: 16px; }
+
+aside { display: flex; flex-direction: column; gap: 16px; }
+fieldset { border: 0; margin: 0; padding: 0; }
+legend, .lab { padding: 0; margin: 0 0 7px; color: var(--muted); font-size: 14.5px; }
+.opts { display: grid; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.opts.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.opts.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.opts label { position: relative; display: grid; place-items: center; min-height: 44px; padding: 4px 8px; text-align: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; line-height: 1.2; }
+.opts input { position: absolute; opacity: 0; }
+.opts label:hover, button:hover { border-color: var(--brass); }
+.opts label:has(:checked) { border-color: var(--brass); background: #33291a; }
+.opts label:has(:focus-visible), button:focus-visible, input:focus-visible { outline: 2px solid var(--glow); outline-offset: 2px; }
+button { font: 500 16px/1.2 var(--body); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; min-height: 44px; padding: 8px 14px; cursor: pointer; }
+button.primary { background: var(--brass); border-color: var(--brass); color: #1a1408; }
+.buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.row { display: flex; justify-content: space-between; }
+output { font: 400 14px/1.5 var(--mono); }
+input[type=range] { width: 100%; height: 28px; margin: 0; accent-color: var(--brass); }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.check input { width: 20px; height: 20px; accent-color: var(--brass); }
+
+.overview { border-top: 1px solid var(--line); padding-top: 36px; padding-bottom: 64px; }
+.concept { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 28px; align-items: center; padding: 24px 0; border-bottom: 1px solid var(--line); }
+.concept p { font-size: 15.5px; }
+.concept p + p { margin-top: 8px; font-size: 14.5px; }
+.discs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.discs button { padding: 0; border: 0; background: none; color: var(--muted); font: 400 14px/1.4 var(--mono); }
+.discs canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 50%; background: #1b1f26; margin-bottom: 6px; }
+.discs button:hover canvas { outline: 2px solid var(--brass); outline-offset: 2px; }
+@media (max-width: 900px) {
+  main { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .concept { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+}
+@media (max-width: 480px) {
+  .discs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  main, .overview { padding-left: 16px; padding-right: 16px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <div class="table"><div class="well">
+      <canvas id="sand" width="1024" height="768" role="img" aria-label="Bovenaanzicht van het zand met het gekozen patroon"></canvas>
+      <svg id="wedge" viewBox="0 0 1024 768" aria-hidden="true"></svg>
+      <div class="ball" id="ball"></div>
+    </div></div>
+    <div class="caption"><span>variant <span id="code"></span></span><span id="status"></span></div>
+  </div>
+  <aside>
+    <header>
+      <h1>Kaleidoscoop in zand</h1>
+      <p class="soft">Een motief ligt vast in één segment en wordt rondom herhaald. De kogel tekent alles in één ononderbroken lijn, zonder op te tillen.</p>
+    </header>
+    <fieldset><legend>Concept</legend><div class="opts" id="concepts"></div></fieldset>
+    <fieldset><legend>Segment</legend><div class="opts four" id="angles"></div></fieldset>
+    <fieldset><legend>Herhalen door</legend><div class="opts">
+      <label><input type="radio" name="mode" id="mode-spiegel" value="spiegel" checked>Spiegelen</label>
+      <label><input type="radio" name="mode" id="mode-draai" value="draai">Draaien</label>
+    </div></fieldset>
+    <fieldset><legend>Breedte van het spoor (op het lijstje 2×)</legend><div class="opts three" id="sizes"></div></fieldset>
+    <div class="buttons">
+      <button type="button" class="primary" id="next">Nieuwe variant</button>
+      <button type="button" id="draw">Laat tekenen</button>
+    </div>
+    <div>
+      <div class="row lab"><label for="speed">Snelheid bij tekenen</label><output id="speedOut" for="speed"></output></div>
+      <input type="range" id="speed" min="0" max="1000" value="720">
+    </div>
+    <fieldset><legend>Licht</legend><div class="opts three" id="lights"></div></fieldset>
+    <label class="check" for="show"><input type="checkbox" id="show">Laat het segment zien</label>
+  </aside>
+</main>
+
+<section class="overview" aria-labelledby="ovTitle">
+  <h2 id="ovTitle">Alle concepten naast elkaar</h2>
+  <p class="soft">Klik op een schijf om hem groot te bekijken. Spiegelen of draaien, het spoor en het licht volgen je keuze hierboven.</p>
+  <div id="rows"></div>
+</section>
+
+<script>
+"use strict";
+/* =====================================================================
+   Proef: patronen uit een segment in plaats van uit sinussen.
+
+   Een generator levert een lijst halen. Een haal is een ononderbroken
+   reeks hoekpunten; het einde van de ene haal is het begin van de volgende.
+   Zand en licht zijn overgenomen uit ../index.html.
+   ===================================================================== */
+const W = 1024, HT = 768, CX = W / 2, CY = HT / 2, TAU = Math.PI * 2;
+const H0 = 128, RT = CY - 8, Q = 8;             // H0 = vlak zand, RT = straal van de bak
+
+// ---------- zand en licht ----------
+// Kogel en groef bij maat Z. Maat 1 is die van de pagina, 2 is op het lijstje gekozen (frame/zandtafel.c).
+let Z, P, R, R_OUT, R_ZERO, S, CARVE, RIDGE;   // P = afstand tussen twee groeven, R = grootste afstand van kogel tot midden
+function setSize(size) {
+  const deep = 58 * size, high = 30 * size, crest = 3.9 * size;
+  Z = size; P = 8.3 * size; R_OUT = 6.5 * size; R = RT - R_OUT - 2; S = Math.ceil(R_OUT);
+  R_ZERO = crest * Math.sqrt(deep / (deep + high));
+  const n = Math.ceil((R_OUT + 1) ** 2 * Q) + 1;
+  CARVE = new Uint8Array(n).fill(255); RIDGE = new Uint8Array(n);
+  for (let q = 0; q < n; q++) {
+    const d = Math.sqrt((q + 0.5) / Q), h = Math.round(H0 - deep + (deep + high) * (d / crest) ** 2);
+    if (d < R_ZERO) CARVE[q] = h;
+    else if (d < crest) RIDGE[q] = h;
+    else if (d < R_OUT) RIDGE[q] = Math.round(H0 + high * (1 - (d - crest) / (R_OUT - crest)) ** 2);
+  }
+}
+const LIGHTS = {
+  amber: { stops: [[40, 18, 6], [206, 134, 52], [255, 232, 170]], glow: "#ff9a3d" },
+  warm: { stops: [[46, 36, 28], [203, 183, 150], [255, 247, 226]], glow: "#ffd9a0" },
+  maan: { stops: [[22, 29, 40], [150, 168, 188], [240, 247, 255]], glow: "#b9d4ff" },
+};
+const PAL = new Uint32Array(256);
+function setLight(name) {
+  const [d, m, l] = LIGHTS[name].stops;
+  for (let i = 0; i < 256; i++) {
+    const [a, b, t] = i < 128 ? [d, m, i / 128] : [m, l, (i - 128) / 127], c = a.map((v, j) => v + (b[j] - v) * t | 0);
+    PAL[i] = (255 << 24) | (c[2] << 16) | (c[1] << 8) | c[0];
+  }
+  document.documentElement.style.setProperty("--glow", LIGHTS[name].glow);
+}
+setSize(2); setLight("amber");
+
+function makeSand(canvas) {
+  const ctx = canvas.getContext("2d"), img = ctx.createImageData(W, HT), px = new Uint32Array(img.data.buffer);
+  const H = new Uint8Array(W * HT).fill(H0), L = new Int16Array(HT), Rr = new Int16Array(HT);
+  let x0 = 0, y0 = 0, x1 = W - 1, y1 = HT - 1;
+  px.fill(0xff16120f);
+  for (let y = 0; y < HT; y++) {
+    const dy = y - CY + 0.5, w = Math.sqrt(Math.max(0, RT * RT - dy * dy)), o = Math.sqrt(Math.max(0, (RT + 6) ** 2 - dy * dy));
+    L[y] = w ? Math.ceil(CX - w) : 1; Rr[y] = w ? Math.floor(CX + w - 1) : 0;
+    for (let x = Math.ceil(CX - o); x <= CX + o - 1; x++) px[y * W + x] = 0xff18232e;
+  }
+  ctx.putImageData(img, 0, 0);
+  return {
+    canvas,
+    smooth() { H.fill(H0); this.touch(); },
+    touch() { x0 = y0 = 0; x1 = W - 1; y1 = HT - 1; },
+    // flat = gladstrijken: de kogel legt het zand terug op de oude hoogte, met een heel licht spoor
+    stamp(x, y, ux, uy, flat) {
+      const cx = Math.round(x), cy = Math.round(y);
+      for (let py = cy - S; py <= cy + S; py++) for (let qx = cx - S, i = py * W + qx; qx <= cx + S; qx++, i++) {
+        const dx = qx - x, dy = py - y, d2 = dx * dx + dy * dy;
+        if (d2 >= R_OUT * R_OUT) continue;
+        if (flat) { const f = d2 / (Z * Z); if (f < 25) H[i] = H0 + Z * (f * 0.36 - 5); continue; }
+        const q = d2 * Q | 0, c = CARVE[q];
+        if (c !== 255) { if (H[i] > c) H[i] = c; }
+        else if (H[i] < RIDGE[q] && (dx * ux + dy * uy > 0 || Math.abs(dx * uy - dy * ux) >= R_ZERO)) H[i] = RIDGE[q];
+      }
+      if (cx - S < x0) x0 = cx - S; if (cx + S > x1) x1 = cx + S;
+      if (cy - S < y0) y0 = cy - S; if (cy + S > y1) y1 = cy + S;
+    },
+    light() {
+      if (x1 < x0) return;
+      const lift = 0.55 / Z, ax = Math.max(1, x0 - 1), bx = Math.min(W - 2, x1 + 1), ay = Math.max(1, y0 - 1), by = Math.min(HT - 2, y1 + 1);
+      for (let y = ay; y <= by; y++) {
+        const ly = (-0.70 + 0.55 * (y - CY) / RT) * 1.15;
+        for (let x = Math.max(ax, L[y]), e = Math.min(bx, Rr[y]), i = y * W + x; x <= e; x++, i++) {
+          const lx = (-0.55 + 0.55 * (x - CX) / RT) * 1.15;
+          let n = (x * 374761393 + y * 668265263) | 0;
+          n = Math.imul(n ^ (n >>> 13), 1274126177);
+          const s = 128 + (H[i] - H0) * lift - (H[i + 1] - H[i - 1]) * lx - (H[i + W] - H[i - W]) * ly + ((n >>> 24) & 15) - 7;
+          px[i] = PAL[s < 0 ? 0 : s > 255 ? 255 : s | 0];
+        }
+      }
+      ctx.putImageData(img, 0, 0, ax, ay, bx - ax + 1, by - ay + 1);
+      x0 = W; y0 = HT; x1 = y1 = -1;
+    },
+  };
+}
+
+// Loopt een lijst halen af in stappen van één pixel.
+function makeRunner(sand, strokes) {
+  let s = 0, k = 1, x = strokes[0].pts[0][0], y = strokes[0].pts[0][1], done = 0;
+  const total = pathLength(strokes);
+  return {
+    total,
+    get x() { return x; }, get y() { return y; }, get part() { return Math.min(1, done / total); },
+    get finished() { return s >= strokes.length; },
+    run(budget) {
+      while (budget > 0 && s < strokes.length) {
+        const st = strokes[s];
+        if (k >= st.pts.length) { s++; k = 0; continue; }
+        const [tx, ty] = st.pts[k], dx = tx - x, dy = ty - y, d = Math.hypot(dx, dy);
+        if (d < 1e-6) { k++; continue; }
+        const go = Math.min(1, d);
+        x += dx / d * go; y += dy / d * go;
+        if (go === d) { x = tx; y = ty; k++; }
+        sand.stamp(CX + x, CY + y, dx / d, dy / d, st.flat);
+        budget -= go; done += go;
+      }
+    },
+  };
+}
+function pathLength(strokes) {
+  let t = 0, p = strokes[0].pts[0];
+  for (const st of strokes) for (const q of st.pts) { t += Math.hypot(q[0] - p[0], q[1] - p[1]); p = q; }
+  return t;
+}
+
+// ---------- gereedschap voor de generatoren ----------
+function makeRng(seed) {                       // xorshift32, net als in de simulatie
+  let r = Math.imul(seed + 1, 2654435761) >>> 0 || 1;
+  const f = () => { r ^= r << 13; r >>>= 0; r ^= r >>> 17; r ^= r << 5; r >>>= 0; return r / 4294967296; };
+  for (let i = 0; i < 8; i++) f();
+  f.int = (a, b) => a + Math.floor(f() * (b - a + 1));
+  f.range = (a, b) => a + f() * (b - a);
+  f.pick = (l) => l[Math.floor(f() * l.length)];
+  return f;
+}
+const polar = (phi, r) => [r * Math.cos(phi), r * Math.sin(phi)];
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const lerp = (a, b, t) => a + (b - a) * t;
+const mix = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+
+// De kaleidoscoop zelf: zet een punt uit het segment [0, A] in segment k.
+function makeFold(A, mirror) {
+  const n = Math.round(TAU / A);
+  const map = (k, [x, y]) => {
+    const flip = mirror && k % 2, a = (flip ? k + 1 : k) * A - Math.PI / 2, c = Math.cos(a), s = Math.sin(a);
+    if (flip) y = -y;
+    return [x * c - y * s, x * s + y * c];
+  };
+  return { A, n, mirror, map };
+}
+
+function spiral(rFrom, rTo, pitch, start = 0) {
+  const pts = [], turns = Math.abs(rTo - rFrom) / pitch, N = Math.max(2, Math.ceil(turns * 120));
+  for (let i = 0; i <= N; i++) { const t = i / N; pts.push(polar(start + t * turns * TAU, lerp(rFrom, rTo, t))); }
+  return pts;
+}
+function circle(r, start, laps = 1) {
+  const pts = [];
+  for (let i = 0; i <= 120 * laps; i++) pts.push(polar(start + i / 120 * TAU, r));
+  return pts;
+}
+// Gladstrijken in een dichte spiraal, voor concepten die het zand niet helemaal vullen.
+const smoothing = (end) => ({ flat: true, pts: end !== undefined ? [...spiral(0, R, P, end - R / P * TAU), ...circle(R, end)] : [...circle(R, 0), ...spiral(R, 0, P)] });
+
+// Wandelt om een boom heen op afstand d. Zo wordt elke vertakte tekening één gesloten lijn.
+// Met d = 0 rijdt de kogel elke tak heen en terug door hetzelfde spoor.
+function aroundTree(edges, d) {
+  const nodes = new Map(), key = (p) => Math.round(p[0] * 4) + "," + Math.round(p[1] * 4);
+  const node = (p) => { const k = key(p); let v = nodes.get(k); if (!v) nodes.set(k, v = { p, out: [] }); return v; };
+  for (const [a, b] of edges) {
+    const u = node(a), v = node(b);
+    if (u === v || u.out.some((e) => e.to === v)) continue;
+    u.out.push({ to: v, a: Math.atan2(v.p[1] - u.p[1], v.p[0] - u.p[0]) });
+    v.out.push({ to: u, a: Math.atan2(u.p[1] - v.p[1], u.p[0] - v.p[0]) });
+  }
+  let first = null;
+  for (const v of nodes.values()) {
+    v.out.sort((e, f) => e.a - f.a);
+    if (v.out.length === 1 && (!first || Math.hypot(...v.p) > Math.hypot(...first.p))) first = v;
+  }
+  const pts = []; let u = first, v = first.out[0].to; const u0 = u, v0 = v;
+  let guard = 1e5;
+  do {
+    const i = v.out.findIndex((e) => e.to === u), w = v.out[(i + 1) % v.out.length].to;
+    const L1 = dist(u.p, v.p), e1 = [(v.p[0] - u.p[0]) / L1, (v.p[1] - u.p[1]) / L1], n1 = [e1[1], -e1[0]];
+    if (d === 0) pts.push(v.p);
+    else if (w === u) {
+      pts.push([v.p[0] + d * (e1[0] + n1[0]), v.p[1] + d * (e1[1] + n1[1])], [v.p[0] + d * (e1[0] - n1[0]), v.p[1] + d * (e1[1] - n1[1])]);
+    } else {
+      const L2 = dist(v.p, w.p), n2 = [(w.p[1] - v.p[1]) / L2, -(w.p[0] - v.p[0]) / L2], m = d / Math.max(0.15, 1 + n1[0] * n2[0] + n1[1] * n2[1]);
+      pts.push([v.p[0] + m * (n1[0] + n2[0]), v.p[1] + m * (n1[1] + n2[1])]);
+    }
+    u = v; v = w;
+  } while ((u !== u0 || v !== v0) && guard-- > 0);
+  pts.push(pts[0]);
+  return pts;
+}
+
+// Verdeelt het segment in veelhoeken, van binnen naar buiten. Kiest uit 40 pogingen
+// de verdeling waarvan de scherpste hoek het minst scherp is, zodat er geen splinters ontstaan.
+function partition(rnd, A, arcStep, lo, hi) {
+  const sharpest = (polys) => Math.min(...polys.flatMap((q) => q.map((p, i) => {
+    const a = q[(i + q.length - 1) % q.length], b = q[(i + 1) % q.length];
+    const c = ((a[0] - p[0]) * (b[0] - p[0]) + (a[1] - p[1]) * (b[1] - p[1])) / (dist(a, p) * dist(b, p) || 1);
+    return Math.acos(Math.max(-1, Math.min(1, c)));
+  })));
+  let best = null, score = -1;
+  for (let i = 0; i < 40; i++) { const q = divide(rnd, A, arcStep, rnd.int(lo, hi)), v = Math.min(0.5, sharpest(q)); if (v > score) { best = q; score = v; } if (v >= 0.5) break; }
+  return best;
+}
+function divide(rnd, A, arcStep, levels) {
+  const polys = [];
+  const rays = () => {
+    const v = []; let sum = 0;
+    for (let i = 0; i <= levels; i++) { sum += rnd.range(0.55, 1.5); v.push(sum); }
+    return v.slice(0, levels).map((x) => x / sum * R);
+  };
+  const a = rays(), b = rays();
+  let inner = [[0, 0]];
+  for (let k = 0; k < levels; k++) {
+    const Ak = polar(0, a[k]), Bk = polar(A, b[k]);
+    if (k === 0) {
+      if (rnd() < 0.5) { const M = mix(Ak, Bk, rnd.range(0.3, 0.7)); polys.push([[0, 0], Ak, M], [[0, 0], M, Bk]); }
+      else polys.push([[0, 0], Ak, Bk]);
+    } else split([a[k - 1], b[k - 1]], Ak, Bk);
+  }
+  function split([ra, rb], A1, B1) {
+    const A0 = polar(0, ra), B0 = polar(A, rb), t = rnd();
+    if (t < 0.3) polys.push([A0, A1, B0], [A1, B1, B0]);
+    else if (t < 0.6) polys.push([A0, A1, B1], [A0, B1, B0]);
+    else { const M = mix(A1, B1, rnd.range(0.3, 0.7)); polys.push([A0, A1, M], [A0, M, B0], [B0, M, B1]); }
+  }
+  // buitenste ring, tot aan de cirkel
+  const A0 = polar(0, a[levels - 1]), B0 = polar(A, b[levels - 1]);
+  const arc = (p, q) => { const m = Math.max(1, Math.ceil((q - p) / arcStep)), o = []; for (let i = 0; i <= m; i++) o.push(polar(lerp(p, q, i / m), R)); return o; };
+  const f = A * rnd.pick([0, 0.5, 0.5, 1]);
+  if (f === 0) polys.push([A0, ...arc(0, A), B0].slice(0, 2).concat([B0]), [...arc(0, A), B0]);
+  else if (f === A) polys.push([A0, ...arc(0, A)], [A0, polar(A, R), B0]);
+  else polys.push([A0, ...arc(0, f)], [A0, polar(f, R), B0], [polar(f, R), ...arc(f, A).slice(1), B0]);
+  return polys;
+}
+
+// Vult alle vlakken van alle segmenten na elkaar en reist ertussen over de randen,
+// waar het spoor niet opvalt omdat daar toch al een groef ligt.
+function fillPolys(fold, polys, fill) {
+  const nodes = new Map(), key = (p) => Math.round(p[0] * 2) + "," + Math.round(p[1] * 2);
+  const node = (p) => { const k = key(p); let v = nodes.get(k); if (!v) nodes.set(k, v = { p, to: [] }); return v; };
+  const all = [];
+  polys.forEach((poly, i) => {
+    for (let k = 0; k < fold.n; k++) {
+      const pts = poly.map((p) => fold.map(k, p));
+      pts.forEach((p, j) => { const u = node(p), v = node(pts[(j + 1) % pts.length]); u.to.push(v); v.to.push(u); });
+      all.push({ i, k, pts, flip: fold.mirror && k % 2 });
+    }
+  });
+  const route = (from, to) => {
+    const D = new Map([[from, 0]]), prev = new Map(), open = new Set([from]);
+    while (open.size) {
+      let u = null; for (const v of open) if (!u || D.get(v) < D.get(u)) u = v;
+      open.delete(u); if (u === to) break;
+      for (const v of u.to) { const d = D.get(u) + dist(u.p, v.p); if (d < (D.get(v) ?? Infinity)) { D.set(v, d); prev.set(v, u); open.add(v); } }
+    }
+    const out = []; for (let v = to; v && v !== from; v = prev.get(v)) out.push(v.p);
+    return out.reverse();
+  };
+  const path = []; let at = null;
+  for (const f of all) {
+    const r = fill(f, at), n = f.pts.length;               // r: begint en eindigt op een hoekpunt
+    if (at) path.push(...route(node(at), node(f.pts[r.start])));
+    else path.push(f.pts[r.start]);
+    path.push(...r.pts);
+    if (!r.framed) for (let j = 0; j <= n; j++) path.push(f.pts[(r.end + j) % n]);
+    at = f.pts[r.end];
+  }
+  return path;
+}
+const nearest = (pts, p) => { let b = 0; pts.forEach((q, i) => { if (dist(q, p) < dist(pts[b], p)) b = i; }); return b; };
+
+// ---------- 1. ster: hoekige spiraal ----------
+// Het profiel van één segment is een gebroken lijn. Elke winding is een groefbreedte groter,
+// en het profiel verloopt van binnen naar buiten langs drie sleutelvormen.
+function star(fold, rnd) {
+  const { A, n } = fold, inner = A > 1.5 ? rnd.int(1, 4) : A > 1 ? rnd.int(1, 3) : A > 0.7 ? rnd.int(0, 2) : rnd.int(0, 1);
+  const face = (a, b) => { const p = polar(...a), q = polar(...b), d = dist(p, q); return Math.abs(p[0] * q[1] - p[1] * q[0]) / d; };
+  const saw = !fold.mirror && rnd() < 0.5, count = !fold.mirror && !saw ? Math.max(1, inner) : inner;
+  function profile() {
+    let best = null, score = -1;
+    for (let t = 0; t < 400; t++) {
+      const v = [[0, rnd.range(0.4, 1)]];
+      for (let i = 1; i <= count; i++) v.push([A * (i + rnd.range(-0.28, 0.28)) / (count + 1), rnd.range(0.4, 1)]);
+      v.push([A, fold.mirror || saw ? rnd.range(0.4, 1) : v[0][1]]);
+      const top = Math.max(...v.map((q) => q[1])); v.forEach((q) => q[1] /= top);
+      const h = v.slice(1).map((q, i) => face(v[i], q)), lo = Math.min(...h), hi = Math.max(...h);
+      if (lo / hi < 0.55) continue;
+      let turn = 0; for (let i = 1; i < v.length; i++) turn += Math.abs(v[i][1] - v[i - 1][1]);
+      turn *= rnd.range(0.6, 1);
+      if (turn > score) { score = turn; best = v; }
+    }
+    return best || Array.from({ length: count + 2 }, (_, i) => [A * i / (count + 1), 1]);
+  }
+  const keys = [profile(), profile(), profile()], stay = rnd() < 0.25;
+  if (stay) keys[1] = keys[2] = keys[0];
+  const shape = (b) => {
+    const t = Math.min(1.999, b * 2), i = Math.floor(t), f = t - i, s = f * f * (3 - 2 * f);
+    return keys[i].map((v, j) => [lerp(v[0], keys[i + 1][j][0], s), lerp(v[1], keys[i + 1][j][1], s)]);
+  };
+  // grootste verschuiving loodrecht op een lijnstuk als b een beetje groeit
+  const spread = (b) => {
+    const e = 0.004, u = shape(b), w = shape(b + e); let m = 0.2;
+    for (let i = 1; i < u.length; i++) {
+      const a0 = polar(u[i - 1][0], u[i - 1][1] * b), a1 = polar(u[i][0], u[i][1] * b), d = dist(a0, a1) || 1, nx = (a1[1] - a0[1]) / d, ny = -(a1[0] - a0[0]) / d;
+      const b0 = polar(w[i - 1][0], w[i - 1][1] * (b + e)), b1 = polar(w[i][0], w[i][1] * (b + e));
+      m = Math.max(m, ((b0[0] - a0[0]) * nx + (b0[1] - a0[1]) * ny) / e, ((b1[0] - a1[0]) * nx + (b1[1] - a1[1]) * ny) / e);
+    }
+    return m;
+  };
+  const pts = [[0, 0]], end = 1 / Math.min(...keys[2].map((v) => v[1]));
+  let b = 0.01, guard = 4000;
+  while (b < end && guard-- > 0) {
+    const db = P / R / spread(b) / n;
+    for (let k = 0; k < n; k++) {
+      const m = count + 1, flip = fold.mirror && k % 2;
+      for (let i = 0; i <= m; i++) {
+        const v = shape(b)[flip ? m - i : i], q = fold.map(k, polar(v[0], v[1] * b * R)), p = pts[pts.length - 1];
+        const cut = Math.hypot(...q) > R || Math.hypot(...p) > R - 0.01, N = cut ? Math.max(1, Math.ceil(dist(p, q) / 4)) : 1;
+        for (let j = 1; j <= N; j++) { const s = mix(p, q, j / N), r = Math.hypot(...s); pts.push(r > R ? [s[0] * R / r, s[1] * R / r] : s); }
+        if (i < m) b += db / m;
+      }
+    }
+  }
+  return [{ pts: [...pts, ...circle(R, Math.atan2(pts.at(-1)[1], pts.at(-1)[0]))] }];
+}
+
+// ---------- 2. facetten: gearceerde vlakken ----------
+function facets(fold, rnd) {
+  const polys = partition(rnd, fold.A, 0.05, 2, fold.A > 1 && Z < 1.8 ? 4 : 3);
+  let last = null;
+  const dirs = polys.map((poly) => {
+    // evenwijdig aan een van de lange zijden, en duidelijk anders dan het vorige vlak
+    const c = poly.map((p, i) => { const q = poly[(i + 1) % poly.length]; return { a: Math.atan2(q[1] - p[1], q[0] - p[0]), d: dist(p, q) }; }).filter((s) => s.d > 25 * Z);
+    const off = (a) => { if (last === null) return 1; const d = Math.abs(((a - last) % Math.PI + Math.PI) % Math.PI); return Math.min(d, Math.PI - d); };
+    const ok = c.filter((s) => off(s.a) > 0.45), s = (ok.length ? rnd.pick(ok) : c.sort((p, q) => off(q.a) - off(p.a))[0]);
+    return last = s.a;
+  });
+  const pts = fillPolys(fold, polys, (f, at) => {
+    const o = fold.map(f.k, [0, 0]), e = fold.map(f.k, [Math.cos(dirs[f.i]), Math.sin(dirs[f.i])]), ux = e[0] - o[0], uy = e[1] - o[1];
+    const h = f.pts.map((p) => -p[0] * uy + p[1] * ux), lo = Math.min(...h), hi = Math.max(...h), m = Math.max(1, Math.round((hi - lo) / P)), lines = [];
+    for (let i = 1; i < m; i++) {
+      const c = lerp(lo, hi, i / m), hit = [];
+      f.pts.forEach((p, j) => { const g = (j + 1) % f.pts.length, a = h[j] - c, b = h[g] - c; if (a * b < 0) hit.push(mix(p, f.pts[g], a / (a - b))); });
+      if (hit.length === 2) { if ((hit[1][0] - hit[0][0]) * ux + (hit[1][1] - hit[0][1]) * uy < 0) hit.reverse(); lines.push(hit); }
+    }
+    if (!lines.length) { const s = at ? nearest(f.pts, at) : 0; return { start: s, end: s, pts: [] }; }
+    if (at && dist(lines.at(-1)[0], at) < dist(lines[0][0], at)) lines.reverse();
+    const out = lines.flatMap((l, i) => i % 2 ? [l[1], l[0]] : l);
+    return { start: nearest(f.pts, out[0]), end: nearest(f.pts, out.at(-1)), pts: out };
+  });
+  return [{ pts }];
+}
+
+// ---------- 3. doolhof: rond een willekeurige boom ----------
+// De vier segmenthoeken passen precies op een vierkant (90, 45) of driehoekig (60, 30) raster,
+// met aan beide randen een halve gang ruimte. De boom blijft binnen het segment.
+function maze(fold, rnd) {
+  const A = fold.A, deg = Math.round(A * 180 / Math.PI), tri = deg === 60 || deg === 30, g = 2 * P, edge = R - 1.9 * P;
+  const nodes = new Map(), off = P * (deg === 90 ? 1 : 1 / Math.sin(A)), rowH = tri ? g * Math.sqrt(3) / 2 : g;
+  // rijen evenwijdig aan de rand phi = 0; de eerste op afstand P, de knopen op afstand P van de andere rand
+  for (let j = 0; j < 60; j++) for (let i = 0; i < 60; i++) {
+    const y = P + j * rowH, x = y / Math.tan(A) + off + i * g;
+    if (Math.hypot(x, y) < edge) nodes.set(i + "," + j, { i, j, p: [x, y] });
+  }
+  const list = [...nodes.values()];
+  for (const v of list) v.near = list.filter((u) => u !== v && dist(u.p, v.p) < g * 1.02);
+  const root = list.reduce((a, b) => Math.hypot(...a.p) < Math.hypot(...b.p) ? a : b);
+  const straight = rnd.range(0.8, 0.99), deep = rnd.range(0.9, 1), seen = new Set([root]), active = [{ v: root, dir: null }], edges = [[[0, 0], root.p]];
+  while (active.length) {
+    const ai = rnd() < deep ? active.length - 1 : rnd.int(0, active.length - 1), { v, dir } = active[ai], free = v.near.filter((u) => !seen.has(u));
+    if (!free.length) { active.splice(ai, 1); continue; }
+    const on = dir && free.find((u) => (u.p[0] - v.p[0]) * dir[0] + (u.p[1] - v.p[1]) * dir[1] > 0.98 * g), u = on && rnd() < straight ? on : rnd.pick(free);
+    seen.add(u); edges.push([v.p, u.p]);
+    active.push({ v: u, dir: [(u.p[0] - v.p[0]) / g, (u.p[1] - v.p[1]) / g] });
+  }
+  const all = [];
+  for (let k = 0; k < fold.n; k++) for (const [a, b] of edges) all.push([fold.map(k, a), fold.map(k, b)]);
+  const tour = aroundTree(all, P / 2), a0 = Math.atan2(tour[0][1], tour[0][0]);
+  return [{ pts: [...circle(R, a0), ...spiral(R, R - 3 * P, P, a0), ...tour] }];
+}
+
+// ---------- 4. wervels: ingedraaide veelhoeken ----------
+// Elke zijde begint een klein stukje verder op de vorige. Rechte lijnen, maar samen lijken ze te buigen.
+function whirls(fold, rnd) {
+  const polys = partition(rnd, fold.A, 0.4, Z < 1.3 ? 2 : 1, Z < 1.3 ? 3 : Z < 1.8 || fold.A > 1.2 ? 2 : 1), turn = polys.map((_, i) => rnd() < 0.75 ? i % 2 : 1 - i % 2), step = P * rnd.range(1.5, 1.9);
+  const pts = fillPolys(fold, polys, (f, at) => {
+    const n = f.pts.length, s = at ? nearest(f.pts, at) : 0, d = (turn[f.i] ? 1 : -1), p = [];
+    for (let j = 0; j < n; j++) p.push(f.pts[((s + d * j) % n + n) % n]);
+    for (let k = 0; k < 4000; k++) {
+      const a = p[k], b = p[k + 1], l = dist(a, b);
+      if (l < step * 1.6) break;
+      p.push(mix(a, b, step / l));
+    }
+    const out = p.slice(); let k = p.length - 1;
+    for (; k >= n; k -= n) out.push(p[k - n]);              // terug langs de arm van de wervel
+    return { start: s, end: ((s + d * k) % n + n) % n, pts: out, framed: true };
+  });
+  return [smoothing(), { pts: [...pts, polar(Math.atan2(pts.at(-1)[1], pts.at(-1)[0]), R), ...circle(R, Math.atan2(pts.at(-1)[1], pts.at(-1)[0]))] }];
+}
+
+// ---------- 5. vlecht: banden die over elkaar heen liggen, op glad zand ----------
+// Elke band is een gesloten ring van drie sporen naast elkaar. Een latere band snijdt
+// door een eerdere heen en lijkt daardoor bovenop te liggen.
+function braid(fold, rnd) {
+  const { A, n } = fold, rings = [], GAP = 9 * Z;
+  const ring = (local) => {
+    const pts = [];
+    for (let k = 0; k < n; k++) { const q = local.map((p) => fold.map(k, p)); if (fold.mirror && k % 2) q.reverse(); pts.push(...q); }
+    const out = pts.filter((p, i) => i === 0 || dist(p, pts[i - 1]) > 0.5);
+    if (dist(out[0], out.at(-1)) < 0.5) out.pop();
+    rings.push(out);
+  };
+  // stralen van buiten naar binnen; elk paar banden wisselt van straal en kruist elkaar daardoor
+  const levels = Z < 1.3 ? rnd.int(2, 4) : Z < 1.8 ? rnd.int(2, 3) : n > 6 ? 1 : 2, r = [0.93 * R];
+  for (let i = 0; i < levels; i++) r.push(r[i] * rnd.range(Z < 1.3 ? 0.52 : 0.44, Z < 1.3 ? 0.72 : 0.6));
+  const zig = (a, b) => fold.mirror ? [polar(0, a), polar(A, b)] : [polar(0, a), polar(A / 2, b), polar(A, a)];
+  const big = n > 6 ? rnd.int(2, n / 2 - 1) : 0, wide = A > 1;
+  if (n > 6) {                                              // sterveelhoek die over meerdere segmenten heen gaat
+    const gcd = (a, b) => b ? gcd(b, a % b) : a, c = gcd(n, big), turn = rnd.pick([0, A / 2]) - Math.PI / 2;
+    for (let s = 0; s < c; s++) rings.push(Array.from({ length: n / c }, (_, i) => polar(turn + (s + i * big) * A, r[0])));
+  } else ring(fold.mirror ? [polar(0, r[0]), polar(A * 0.5, r[1]), polar(A, r[0])] : zig(r[0], r[1]));
+  for (let i = 0; i < levels; i++) {
+    if (wide && fold.mirror) {
+      const m = A * rnd.pick([0.25, 0.33, 0.5, 0.67, 0.75]);
+      ring([polar(0, r[i]), polar(m, r[i + 1]), polar(A, r[i])]);
+      ring([polar(0, r[i + 1]), polar(m, r[i]), polar(A, r[i + 1])]);
+    } else { ring(zig(r[i], r[i + 1])); ring(zig(r[i + 1], r[i])); }
+  }
+  const same = (a, b) => a.length === b.length && a.every((p) => b.some((q) => dist(p, q) < 1));
+  for (let i = rings.length - 1; i > 0; i--) if (rings.slice(0, i).some((q) => same(q, rings[i]))) rings.splice(i, 1);
+
+  // ring op afstand d ernaast, met rechte hoeken; heel scherpe punten worden begrensd
+  const beside = (q, d) => q.map((p, i) => {
+    const a = q[(i + q.length - 1) % q.length], b = q[(i + 1) % q.length], l1 = dist(a, p), l2 = dist(p, b);
+    const n1 = [(p[1] - a[1]) / l1, (a[0] - p[0]) / l1], n2 = [(b[1] - p[1]) / l2, (p[0] - b[0]) / l2], m = d / Math.max(0.12, 1 + n1[0] * n2[0] + n1[1] * n2[1]);
+    const o = [p[0] + m * (n1[0] + n2[0]), p[1] + m * (n1[1] + n2[1])], h = Math.hypot(...o);
+    return h > R ? [o[0] * R / h, o[1] * R / h] : o;
+  });
+  const cross = (p, q, a, b) => {
+    const dx = q[0] - p[0], dy = q[1] - p[1], ex = b[0] - a[0], ey = b[1] - a[1], den = dx * ey - dy * ex;
+    if (Math.abs(den) < 1e-6) return null;
+    const t = ((a[0] - p[0]) * ey - (a[1] - p[1]) * ex) / den, u = ((a[0] - p[0]) * dy - (a[1] - p[1]) * dx) / den;
+    return t > -1e-6 && t < 1 + 1e-6 && u > -1e-6 && u < 1 + 1e-6 ? [p[0] + dx * t, p[1] + dy * t] : null;
+  };
+  // Na drie rondes rijdt de kogel in het middelste spoor naar een kruising met de volgende band.
+  const out = [], todo = rings.map((_, i) => i).slice(1), trail = [];
+  let cur = 0, entry = rings[0][0], seg = 0;
+  const laps = () => {
+    const q = rings[cur], m = q.length;
+    for (const d of [-GAP, GAP, 0]) {
+      const o = d ? beside(q, d) : q, l = dist(q[seg], q[(seg + 1) % m]) || 1, f = dist(q[seg], entry) / l, e = mix(o[seg], o[(seg + 1) % m], f);
+      out.push(e); for (let i = 1; i <= m; i++) out.push(o[(seg + i) % m]); out.push(e);
+    }
+  };
+  laps();
+  while (todo.length) {
+    const q = rings[cur], m = q.length; let hit = null;
+    const ride = [];
+    for (let i = 0; i <= m && !hit; i++) {
+      const p = i ? q[(seg + i) % m] : entry, z = i === m ? entry : q[(seg + i + 1) % m];
+      for (const o of todo) for (let j = 0; j < rings[o].length; j++) {
+        const x = cross(p, z, rings[o][j], rings[o][(j + 1) % rings[o].length]);
+        if (x && (!hit || dist(p, x) < dist(p, hit.x))) hit = { x, o, j };
+      }
+      ride.push(hit ? hit.x : z);
+    }
+    if (hit) {
+      trail.push({ cur, entry, seg, back: [entry, ...ride] });
+      out.push(...ride); cur = hit.o; entry = hit.x; seg = hit.j; todo.splice(todo.indexOf(cur), 1); laps();
+    } else if (trail.length) { const t = trail.pop(); out.push(...t.back.reverse()); cur = t.cur; entry = t.entry; seg = t.seg; }
+    else break;
+  }
+  return [smoothing(Math.atan2(rings[0][0][1], rings[0][0][0])), { pts: out }];
+}
+
+// ---------- 6. kristal: vertakkingen op glad zand ----------
+function crystal(fold, rnd) {
+  const { A } = fold, deg = Math.round(A * 180 / Math.PI), B = (deg === 90 || deg === 45 ? 45 : 60) * Math.PI / 180;
+  const d = rnd() < (Z < 1.3 ? 0.3 : 0.75) ? 0 : 4.6 * Z, gap = (d ? 23 : 16) * Z, segs = [];
+  const toSeg = (p, a, b) => { const l = dist(a, b) ** 2 || 1, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / l)); return dist(p, mix(a, b, t)); };
+  const edgeRoom = (p) => fold.mirror ? Math.min(p[1], p[0] * Math.sin(A) - p[1] * Math.cos(A)) * 2 : Math.min(p[1], p[0] * Math.sin(A) - p[1] * Math.cos(A));
+  // groeit een tak tot hij te dicht bij iets anders komt
+  function grow(parent, t, ang, want) {
+    const a = [parent.a[0] + Math.cos(parent.ang) * t, parent.a[1] + Math.sin(parent.ang) * t];
+    let len = 0, before = 0;
+    for (let l = 3; l <= want; l += 3) {
+      const p = [a[0] + Math.cos(ang) * l, a[1] + Math.sin(ang) * l];
+      const room = edgeRoom(p);
+      if (Math.hypot(...p) > R * 0.97 || (room < gap && room < before)) break;       // te dicht bij de rand van het segment
+      before = room;
+      if (segs.some((s) => s !== parent && toSeg(p, s.a, [s.a[0] + Math.cos(s.ang) * s.len, s.a[1] + Math.sin(s.ang) * s.len]) < gap)) break;
+      len = l;
+    }
+    if (len < gap * 0.8) return null;
+    const s = { a, ang, len, at: [] }; parent.at.push(t); segs.push(s); return s;
+  }
+  const stem = { a: [0, 0], ang: 0, len: R * 0.97, at: [] }; segs.push(stem);
+  const second = fold.mirror ? { a: [0, 0], ang: A, len: R * rnd.range(0.55, 0.95), at: [] } : null;
+  if (second) segs.push(second);
+  const pitch = gap * rnd.range(1.3, 2.4) / Math.sin(B), f = rnd.range(0.8, 2.2), ph = rnd() * TAU, deepMin = rnd.range(0.15, 0.5);
+  const branch = (s, side, base, sub) => {
+    const made = [];
+    for (let t = s.len - gap * rnd.range(1, 2); t > gap * 1.6 / Math.sin(A); t -= pitch) {
+      const u = t / s.len, want = base * (deepMin + (1 - deepMin) * (0.5 + 0.5 * Math.sin(f * TAU * u + ph))) * Math.min(1, (1 - u) * 2.6 + 0.12);
+      const c = grow(s, t, s.ang + side * B, want); if (c) made.push(c);
+    }
+    if (sub) for (const c of made) for (let t = gap * 1.4; t < c.len - 4; t += gap * 1.25) for (const q of [1, -1]) grow(c, t, c.ang + q * B, gap * rnd.range(1.2, 1.3) * 1.4);
+    return made;
+  };
+  branch(stem, 1, R * 0.75, true);
+  if (second) branch(second, -1, R * 0.6, true);
+  const all = [];
+  for (let k = 0; k < fold.n; k++) for (const s of segs) {
+    const cut = [0, ...s.at.sort((a, b) => a - b), s.len];
+    for (let i = 1; i < cut.length; i++) if (cut[i] - cut[i - 1] > 0.5) {
+      const q = (t) => fold.map(k, [s.a[0] + Math.cos(s.ang) * t, s.a[1] + Math.sin(s.ang) * t]);
+      all.push([q(cut[i - 1]), q(cut[i])]);
+    }
+  }
+  const tour = aroundTree(all, d), m = tour.reduce((b, p, i) => Math.hypot(...p) < Math.hypot(...tour[b]) ? i : b, 0);
+  return [smoothing(), { pts: [...tour.slice(m), ...tour.slice(1, m + 1)] }];
+}
+
+// ---------- pagina ----------
+const CONCEPTS = [
+  { id: "ster", name: "Ster in ster", make: star, wipe: "Wist het vorige patroon vanzelf, op een enkel plekje na.", text: "Het dichtst bij wat er nu is: nog steeds een spiraal, maar het profiel in het segment is een gebroken lijn. Het verloopt van binnen naar buiten van de ene ster naar de andere." },
+  { id: "facetten", name: "Facetten", make: facets, wipe: "Wist het vorige patroon vanzelf en helemaal.", text: "Het segment is in vlakken gesneden, elk met een eigen richting van de groeven. Het licht valt op elk vlak anders, zoals bij geslepen glas." },
+  { id: "doolhof", name: "Doolhof", make: maze, wipe: "Wist het vorige patroon vanzelf. In de hoeken van het raster blijft ongeveer 1% oud zand liggen.", text: "De kogel rijdt in één keer om een willekeurig vertakte boom heen. De gangen kruisen elkaar nergens, en geen twee doolhoven zijn gelijk." },
+  { id: "wervels", name: "Wervels", make: whirls, wipe: "Strijkt het zand eerst glad en tekent dan.", text: "Elke lijn begint een stukje verder op de vorige. Alles is recht, maar samen lijken de lijnen te buigen. Komt het best uit met een smal spoor." },
+  { id: "vlecht", name: "Sterrenvlecht", make: braid, wipe: "Strijkt het zand eerst glad en tekent dan.", text: "Banden van drie sporen die over elkaar heen lopen, zoals in islamitisch siertegelwerk. Wat later wordt getrokken, ligt bovenop." },
+  { id: "kristal", name: "IJskristal", make: crystal, wipe: "Strijkt het zand eerst glad en tekent dan.", text: "Takken groeien tot ze te dicht bij een andere tak komen. De kogel rijdt elke tak heen en terug. Veel rust in het beeld, omdat er zand leeg blijft." },
+];
+const ANGLES = [90, 60, 45, 30], SIZES = [1, 1.5, 2];
+const conceptOf = (id) => CONCEPTS.find((q) => q.id === id);
+const generate = (v) => conceptOf(v.concept).make(makeFold(v.angle * Math.PI / 180, v.mode === "spiegel"), makeRng(v.seed));
+
+const $ = (id) => document.getElementById(id), nl = (v) => v.toLocaleString("nl-NL");
+const now = { concept: "facetten", angle: 45, mode: "spiegel", seed: 2 };
+let size = 2, light = "amber", runner = null, live = false, paused = false, rest = 0, last = 0;
+const sand = makeSand($("sand"));
+
+const radios = (name, list, value, label) => list.map((v) => `<label><input type="radio" name="${name}" id="${name}-${String(v).replace(".", "")}" value="${v}"${v === value ? " checked" : ""}>${label(v)}</label>`).join("");
+$("concepts").innerHTML = radios("concept", CONCEPTS.map((c) => c.id), now.concept, (v) => conceptOf(v).name);
+$("angles").innerHTML = radios("angle", ANGLES, now.angle, (v) => v + "°");
+$("sizes").innerHTML = radios("size", SIZES, size, (v) => nl(v) + "×");
+$("lights").innerHTML = radios("light", Object.keys(LIGHTS), light, (v) => v[0].toUpperCase() + v.slice(1));
+
+const speed = () => 2 * Math.pow(30000, $("speed").value / 1000);
+const duration = (len) => { const m = len / 30 / 60; return m < 90 ? Math.round(m) + " min" : nl(Math.round(m / 6) / 10) + " uur"; };
+
+function status() {
+  $("code").textContent = `${now.concept}-${now.angle}-${now.mode}-${now.seed}`;
+  $("status").textContent = live && !runner.finished ? Math.floor(runner.part * 100) + "% getekend"
+    : `op het lijstje, bij 30 px/s: ± ${duration(runner.total)}`;
+  $("draw").textContent = live ? (paused ? "Verder" : "Pauze") : "Laat tekenen";
+  $("ball").style.left = (CX + runner.x) / W * 100 + "%";
+  $("ball").style.top = (CY + runner.y) / HT * 100 + "%";
+}
+function wedge() {
+  const A = now.angle * Math.PI / 180, p = (a, r) => `${(CX + r * Math.sin(a)).toFixed(1)} ${(CY - r * Math.cos(a)).toFixed(1)}`;
+  let lines = ""; for (let a = 0; a < 359; a += now.angle) lines += `M${CX} ${CY}L${p(a * Math.PI / 180, RT)}`;
+  $("wedge").innerHTML = $("show").checked ? `<path d="M${CX} ${CY}L${p(A, RT)}A${RT} ${RT} 0 1 1 ${p(0, RT)}Z" fill="#0f1216" opacity=".68"/><path d="${lines}" stroke="#fff" stroke-width="1.5" stroke-dasharray="7 6" opacity=".7"/>` : "";
+}
+// Toont een variant: meteen af, of getekend door de kogel.
+function show(change, options = {}) {
+  Object.assign(now, change);
+  runner = makeRunner(sand, generate(now));
+  live = !!options.live; paused = false; rest = 0;
+  if (!options.keep) sand.smooth();
+  if (!live) runner.run(Infinity);
+  for (const k of ["concept", "angle", "mode"]) $(k + "-" + now[k]).checked = true;
+  try { history.replaceState(null, "", `#${now.concept}-${now.angle}-${now.mode}-${now.seed}`); } catch {}
+  sand.light(); wedge(); status();
+}
+function frame(t) {
+  const dt = Math.min(0.1, (t - last) / 1000 || 0); last = t;
+  if (live && !paused) {
+    if (!runner.finished) runner.run(speed() * dt);
+    else if ((rest += dt) > 3) show({ seed: now.seed + 1 }, { live: true, keep: true });   // volgende variant, over het oude zand heen
+    sand.light(); status();
+  }
+  requestAnimationFrame(frame);
+}
+
+// ---------- overzicht ----------
+$("rows").innerHTML = CONCEPTS.map((c) => `<article class="concept"><div><h3>${c.name}</h3><p>${c.text}</p><p class="soft">${c.wipe}</p></div>
+  <div class="discs">${ANGLES.map((a) => `<button type="button" data-c="${c.id}" data-a="${a}" aria-label="${c.name}, ${a} graden, groot bekijken"><canvas width="360" height="360"></canvas>${a}°</button>`).join("")}</div></article>`).join("");
+const spare = makeSand(Object.assign(document.createElement("canvas"), { width: W, height: HT }));
+const PICK = { "ster-90": 1, "ster-60": 2, "ster-45": 3, "ster-30": 2, "facetten-90": 3, "facetten-60": 3, "facetten-45": 2, "facetten-30": 3, "doolhof-90": 1, "doolhof-60": 2, "doolhof-45": 1, "doolhof-30": 3, "wervels-90": 1, "wervels-60": 3, "wervels-45": 2, "wervels-30": 4, "vlecht-90": 4, "vlecht-60": 2, "vlecht-45": 2, "vlecht-30": 2, "kristal-90": 1, "kristal-60": 3, "kristal-45": 3, "kristal-30": 4 };
+let job = 0;
+function overview() {
+  const mine = ++job, todo = [...document.querySelectorAll(".discs button")];
+  const one = () => {
+    if (mine !== job) return;
+    const b = todo.shift(); if (!b) return;
+    const v = { concept: b.dataset.c, angle: +b.dataset.a, mode: now.mode, seed: PICK[b.dataset.c + "-" + b.dataset.a] };
+    spare.smooth(); makeRunner(spare, generate(v)).run(Infinity); spare.light();
+    const x = b.firstChild.getContext("2d"); x.imageSmoothingQuality = "high";
+    x.drawImage(spare.canvas, CX - RT - 5, CY - RT - 5, 2 * RT + 10, 2 * RT + 10, 0, 0, 360, 360);
+    b.dataset.s = v.seed; setTimeout(one, 20);
+  };
+  setTimeout(one, 60);
+}
+$("rows").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  show({ concept: b.dataset.c, angle: +b.dataset.a, seed: PICK[b.dataset.c + "-" + b.dataset.a] });
+  document.querySelector(".table").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+});
+
+// ---------- bediening ----------
+$("concepts").addEventListener("change", (e) => show({ concept: e.target.value }));
+$("angles").addEventListener("change", (e) => show({ angle: +e.target.value }));
+for (const m of ["spiegel", "draai"]) $("mode-" + m).addEventListener("change", () => { show({ mode: m }); overview(); });
+function applySize(v) { size = v; setSize(v); $("ball").style.width = 1.25 * v + "%"; }
+$("sizes").addEventListener("change", (e) => { applySize(+e.target.value); show({}); overview(); });
+$("lights").addEventListener("change", (e) => { light = e.target.value; setLight(light); sand.touch(); sand.light(); overview(); });
+$("next").addEventListener("click", () => show({ seed: now.seed + 1 }));
+$("draw").addEventListener("click", () => { if (live) { paused = !paused; status(); } else show({}, { live: true }); });
+$("show").addEventListener("change", wedge);
+const showSpeed = () => { $("speedOut").textContent = nl(Math.round(speed())) + " px/s"; };
+$("speed").addEventListener("input", showSpeed);
+
+function fromHash() {
+  const m = /^#([a-z]+)-(90|60|45|30)-(spiegel|draai)-(\d{1,9})$/.exec(location.hash);
+  return m && conceptOf(m[1]) ? { concept: m[1], angle: +m[2], mode: m[3], seed: +m[4] } : null;
+}
+addEventListener("hashchange", () => { const v = fromHash(); if (v) { const turn = v.mode !== now.mode; show(v); if (turn) overview(); } });
+function start(saved) {
+  saved = saved || {};
+  if (SIZES.includes(saved.size)) $("size-" + String(saved.size).replace(".", "")).checked = true; else saved.size = 2;
+  if (LIGHTS[saved.light]) { light = saved.light; $("light-" + light).checked = true; setLight(light); }
+  if (saved.speed) $("speed").value = saved.speed;
+  applySize(saved.size); showSpeed();
+  show(fromHash() || saved.now || {}); overview(); requestAnimationFrame(frame);
+}
+const hot = window.claude && window.claude.hot;
+if (hot && hot.snapshot) hot.snapshot(() => ({ now, size, light, speed: $("speed").value }));
+if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
+</script>
+</body>
+</html>

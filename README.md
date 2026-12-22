@@ -54,6 +54,31 @@ check`). Het systeem op de SD-kaart komt uit
 een nieuwe versie op een draaiend lijstje, zonder de kaart opnieuw te
 schrijven.
 
+## Proef: kaleidoscoop
+
+`concepten/kaleidoscoop.html` onderzoekt een andere generator: een motief ligt
+vast in één segment van 90°, 60°, 45° of 30° en wordt rondom gespiegeld of
+gedraaid. Dat geeft hoekige vormen die met golven op een spiraal niet kunnen.
+De pagina laat zes concepten zien in hetzelfde zand en licht, standaard met de
+spoorbreedte van het lijstje (2×). De simulatie en het C-programma zijn niet
+veranderd.
+
+De kogel blijft in één ononderbroken lijn rijden. Mediane weg per patroon bij
+spoorbreedte 2×, over 480 varianten per concept, en de tijd die dat op het
+lijstje kost bij 30 pixels per seconde:
+
+| Concept | Weg | Tijd | Oud patroon |
+| --- | --- | --- | --- |
+| Ster in ster | 49.000 px | 27 min | wist vanzelf, 0,2% blijft liggen |
+| Facetten | 57.000 px | 32 min | wist vanzelf |
+| Doolhof | 30.000 px | 17 min | wist vanzelf, 1% blijft liggen |
+| Wervels | 79.000 px | 44 min | strijkt eerst glad |
+| Sterrenvlecht | 54.000 px | 30 min | strijkt eerst glad |
+| IJskristal | 41.000 px | 23 min | strijkt eerst glad |
+
+Een variant heeft een vast adres, bijvoorbeeld
+`concepten/kaleidoscoop.html#facetten-45-spiegel-2`.
+
 ## Wat het kost
 
 Gemeten in de browser bij een kaart van 1024 × 768 pixels.
