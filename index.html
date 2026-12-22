@@ -255,6 +255,7 @@ button.primary:hover { filter: brightness(1.08); }
       <h2>Wat het kost</h2>
       <dl>
         <dt>Zandkaart</dt><dd id="fMap"></dd>
+        <dt>Hoe vers een groef is</dt><dd>3 MB</dd>
         <dt>Toestand generator</dt><dd id="fState"></dd>
         <dt>Werk per stap</dt><dd id="fWork"></dd>
         <dt>Herhaling na</dt><dd id="fPeriod"></dd>
@@ -320,12 +321,23 @@ function sandInit() {
 // Gewijzigd vlak sinds de laatste keer belichten.
 let dx0 = W, dy0 = HT, dx1 = -1, dy1 = -1;
 
+// Per pixel hoe ver de kogel al gereden had toen hij daar voor het laatst groef. In een
+// scherpe bocht duwt de kogel zand opzij, en een deel daarvan zou in de groef vallen die hij
+// net gemaakt heeft: een dammetje in de hoek. Daarom valt er geen zand in een verse groef.
+// Tussen FRESH en twee keer zo ver terug mag dat geleidelijk weer, en een oudere groef
+// kruisen maakt die nog steeds dicht.
+const dug = new Uint32Array(W * HT);
+const FRESH = 20;          // pixels bij maat 1
+let way = 0;               // de afgelegde weg, begint bij 2^32 opnieuw
+function ride(dist) { way += dist; if (way >= 4294967296) way -= 4294967296; }
+
 // De kogel op (x, y), onderweg in richting (ux, uy).
 // Binnen de groef: graven (min). Ernaast en ervoor: zand opduwen (max).
 // Achter de kogel wordt niets opgeduwd, anders vult hij zijn eigen groef.
 function stamp(x, y, ux, uy) {
   const cx = Math.round(x), cy = Math.round(y);
   const x0 = cx - S, x1 = cx + S, y0 = cy - S, y1 = cy + S;
+  const here = Math.floor(way), fresh = FRESH * size;
   for (let py = y0; py <= y1; py++) {
     const dy = py - y, row = py * W;
     for (let px = x0; px <= x1; px++) {
@@ -335,10 +347,17 @@ function stamp(x, y, ux, uy) {
       const q = (d2 * Q) | 0, i = row + px;
       const c = CARVE[q];
       if (c !== 255) {
+        dug[i] = here;
         if (H[i] > c) H[i] = c;
       } else {
-        const r = RIDGE[q];
-        if (H[i] < r && (dx * ux + dy * uy > 0 || Math.abs(dx * uy - dy * ux) >= R_ZERO)) H[i] = r;
+        let r = RIDGE[q];
+        if (H[i] >= r || (dx * ux + dy * uy <= 0 && Math.abs(dx * uy - dy * ux) < R_ZERO)) continue;
+        const ago = (here - dug[i]) >>> 0;
+        if (ago < 2 * fresh) {
+          if (ago <= fresh) continue;
+          r -= (2 - ago / fresh) * (GROOVE_DEPTH + RIDGE_HEIGHT);
+        }
+        if (H[i] < r) H[i] = r;
       }
     }
   }
@@ -388,6 +407,7 @@ function setBak(name) {
   }
   PITCH_B = PITCH_PX / RP;
   H.fill(H0);
+  dug.fill(0); way = 1000.4;          // er is nog niets vers
   ctx.putImageData(img, 0, 0);
   theta = 0; b = 0; bx = CX; by = CY; ux = 1; uy = 0; sceneNo = 0;
   form = 0; lastForm = -1; bag = 0; pathOn = false;
@@ -610,6 +630,7 @@ function step() {
   sc.ds = Math.min(0.1, Math.max(2e-5, dist > 0.02 ? ds / dist : ds * 2));
   if (dist > 0.05) { ux = (x2 - bx) / dist; uy = (y2 - by) / dist; }
   theta = th2; b = b2; bx = x2; by = y2;
+  ride(dist);
   stamp(bx, by, ux, uy);
   travelled += dist;
   if ((sc.bdir > 0 && b >= sc.bEnd) || (sc.bdir < 0 && b <= 0)) {
@@ -1186,13 +1207,13 @@ function pathStep() {
       if (d < 1e-6) { pathAt++; continue; }
       if (d <= 1) { ix = q[0]; iy = q[1]; pathAt++; pathDone += d; } else { ix += dx / d; iy += dy / d; pathDone += 1; }
       if (bak === "vol") {
-        if (Math.abs(ix) > HX || Math.abs(iy) > HY) { outside = true; continue; }
+        if (Math.abs(ix) > HX + EPS || Math.abs(iy) > HY + EPS) { outside = true; continue; }
         if (outside) {
           outside = false;
           const all = 4 * HX + 4 * HY, from = edgeAt(bx - CX, by - CY);
           let way = edgeAt(ix, iy) - from;
           if (way < 0) way += all;
-          edgeS = from; edgeDir = way <= all / 2 ? 1 : -1; edgeLeft = way <= all / 2 ? way : all - way;
+          edgeS = from; edgeDir = way <= all / 2 + EPS ? 1 : -1; edgeLeft = way <= all / 2 + EPS ? way : all - way;
           if (edgeLeft > 0) continue;
         }
       }
@@ -1202,6 +1223,7 @@ function pathStep() {
     const mx = x - bx, my = y - by, dist = Math.sqrt(mx * mx + my * my);
     if (dist > 0.05) { ux = mx / dist; uy = my / dist; }
     bx = x; by = y;
+    ride(dist);
     stamp(bx, by, ux, uy);
     return dist;
   }

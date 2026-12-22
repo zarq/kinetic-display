@@ -127,6 +127,22 @@ static void sand_init(void)
 static int dx0 = W, dy0 = HT, dx1 = -1, dy1 = -1;
 
 /*
+ * Per pixel how far the ball had travelled when it last dug there. In a sharp
+ * turn the ball pushes sand aside, and part of that would fall into the groove
+ * it has only just made: a little dam in the corner. So sand doesn't fall into
+ * a fresh groove. Between FRESH and twice that far back it gradually does
+ * again, and crossing an older groove still closes it.
+ */
+static uint32_t dug[W * HT];
+static double way;                     /* the distance so far, starts over at 2^32 */
+#define FRESH 20                       /* pixels at size 1 */
+static void ride(double dist)
+{
+	way += dist;
+	if (way >= 4294967296.0) way -= 4294967296.0;
+}
+
+/*
  * The ball at (x, y), moving in direction (ux, uy). Inside the groove: dig
  * (min). Beside and ahead of it: push sand up (max). Nothing is pushed up
  * behind the ball, or it would fill its own groove.
@@ -135,6 +151,8 @@ static void stamp(double x, double y, double ux, double uy)
 {
 	int cx = (int)jsround(x), cy = (int)jsround(y);
 	int x0 = cx - S, x1 = cx + S, y0 = cy - S, y1 = cy + S;
+	const uint32_t here = (uint32_t)way;
+	const double fresh = FRESH * size;
 	for (int py = y0; py <= y1; py++) {
 		double dy = py - y;
 		int row = py * W;
@@ -146,12 +164,20 @@ static void stamp(double x, double y, double ux, double uy)
 			int q = (int)(d2 * Q), i = row + px;
 			uint8_t c = CARVE[q];
 			if (c != 255) {
+				dug[i] = here;
 				if (H[i] > c)
 					H[i] = c;
 			} else {
-				uint8_t r = RIDGE[q];
-				if (H[i] < r && (dx * ux + dy * uy > 0 || fabs(dx * uy - dy * ux) >= R_ZERO))
-					H[i] = r;
+				double r = RIDGE[q], ago = (double)(here - dug[i]);
+				if (H[i] >= r || (dx * ux + dy * uy <= 0 && fabs(dx * uy - dy * ux) < R_ZERO))
+					continue;
+				if (ago < 2 * fresh) {
+					if (ago <= fresh)
+						continue;
+					r -= (2 - ago / fresh) * (GROOVE_DEPTH + RIDGE_HEIGHT);
+				}
+				if (H[i] < r)
+					H[i] = (uint8_t)r;
 			}
 		}
 	}
@@ -209,6 +235,8 @@ static void setBak(int name)
 	}
 	PITCH_B = PITCH_PX / RP;
 	memset(H, H0, sizeof H);
+	memset(dug, 0, sizeof dug);
+	way = 1000.4;                      /* nothing is fresh yet */
 	theta = 0;
 	b = 0;
 	bx = CX;
@@ -1366,7 +1394,7 @@ static double pathStep(void)
 				iy += dy / d;
 			}
 			if (bak == BAK_VOL) {
-				if (fabs(ix) > HX || fabs(iy) > HY) {
+				if (fabs(ix) > HX + EPS || fabs(iy) > HY + EPS) {
 					outside = 1;
 					continue;
 				}
@@ -1375,8 +1403,8 @@ static double pathStep(void)
 					double all = 4 * HX + 4 * HY, from = edgeAt(bx - CX, by - CY), way = edgeAt(ix, iy) - from;
 					if (way < 0) way += all;
 					edgeS = from;
-					edgeDir = way <= all / 2 ? 1 : -1;
-					edgeLeft = way <= all / 2 ? way : all - way;
+					edgeDir = way <= all / 2 + EPS ? 1 : -1;
+					edgeLeft = way <= all / 2 + EPS ? way : all - way;
 					if (edgeLeft > 0) continue;
 				}
 			}
@@ -1392,6 +1420,7 @@ static double pathStep(void)
 		}
 		bx = x;
 		by = y;
+		ride(dist);
 		stamp(bx, by, ux, uy);
 		return dist;
 	}
@@ -1612,6 +1641,7 @@ static double step(void)
 	b = b2;
 	bx = x2;
 	by = y2;
+	ride(dist);
 	stamp(bx, by, ux, uy);
 	travelled += dist;
 	if ((sc.bdir > 0 && b >= sc.bEnd) || (sc.bdir < 0 && b <= 0)) {

@@ -80,7 +80,9 @@ kunnen.
    patroon eindigt in het midden of aan de rand en het volgende begint daar.
    De andere helft van de generator maakt de [kaleidoscoop](#kaleidoscoop).
 2. **Zand.** Een hoogtekaart van één byte per pixel. De kogel stempelt er een
-   groef met opgeduwde randen in.
+   groef met opgeduwde randen in. Dat zand valt wel in een oudere groef, maar
+   niet in het verse stukje achter de kogel: zo loopt een groef ook door een
+   scherpe bocht zonder onderbreking door.
 3. **Licht.** Zet de helling van het zand om in een kleur uit een tabel van
    256 tinten, alleen voor het vlak dat is gewijzigd.
 
@@ -138,6 +140,7 @@ Gemeten in de browser bij een kaart van 1024 × 768 pixels.
 | Onderdeel | Omvang |
 | --- | --- |
 | Zandkaart | 768 kB, één byte per pixel |
+| Hoe vers een groef is | 3 MB, vier bytes per pixel |
 | Toestand van de generator | ongeveer 100 bytes, plus de baan van een kaleidoscoop |
 | Werk per stap | een vierkant van 15 × 15 pixels bij maat 1, 27 × 27 bij maat 2 |
 | Herhaling van de reeks | na een paar miljoen patronen |
