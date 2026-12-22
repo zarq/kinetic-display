@@ -72,12 +72,16 @@ het lijstje kost bij 30 pixels per seconde:
 
 | Vorm | Weg | Tijd | Oud patroon |
 | --- | --- | --- | --- |
-| Golven en lussen | 56.000 px | 31 min | wist vanzelf |
-| Ster in ster | 51.000 px | 28 min | wist vanzelf, op enkele tienden van een procent na |
-| Facetten | 56.000 px | 31 min | wist vanzelf |
-| Wervels | 84.000 px | 46 min | strijkt eerst glad |
-| Sterrenvlecht | 58.000 px | 32 min | strijkt eerst glad |
-| IJskristal | 47.000 px | 26 min | strijkt eerst glad |
+| Golven en lussen | 63.000 px | 35 min | verdwijnt |
+| Ster in ster | 47.000 px | 26 min | verdwijnt |
+| Facetten | 60.000 px | 33 min | verdwijnt |
+| Wervels | 55.000 px | 31 min | schemert hier en daar door |
+| Sterrenvlecht | 28.000 px | 16 min | blijft ertussen zichtbaar |
+| IJskristal | 22.000 px | 12 min | blijft ertussen zichtbaar |
+
+De kogel strijkt nooit tussendoor glad: elk patroon gaat over het vorige heen,
+en wat hij niet raakt blijft liggen. Van zijn plek rijdt hij recht naar het
+begin van het nieuwe patroon, dat zo gedraaid is dat dit een kort stukje is.
 
 Bij wervels en ijskristal vult de generator zelf de lege plekken op, zodat elke
 variant het vlak vult. Een doolhof is geprobeerd en afgevallen: te chaotisch.

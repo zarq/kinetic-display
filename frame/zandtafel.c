@@ -161,23 +161,6 @@ static void stamp(double x, double y, double ux, double uy)
 	if (y1 > dy1) dy1 = y1;
 }
 
-/* Smoothing: the ball puts the sand back at its old height, with a very faint trace. */
-static void smooth(double x, double y)
-{
-	int cx = (int)jsround(x), cy = (int)jsround(y);
-	double z2 = size * size;
-	for (int py = cy - S; py <= cy + S; py++)
-		for (int px = cx - S; px <= cx + S; px++) {
-			double dx = px - x, dy = py - y, f = (dx * dx + dy * dy) / z2;
-			if (f < 25)
-				H[py * W + px] = (uint8_t)(H0 + size * (f * 0.36 - 5));
-		}
-	if (cx - S < dx0) dx0 = cx - S;
-	if (cy - S < dy0) dy0 = cy - S;
-	if (cx + S > dx1) dx1 = cx + S;
-	if (cy + S > dy1) dy1 = cy + S;
-}
-
 /* ---------- 3. light ---------- */
 /* XRGB8888, the screen's format (the page's ABGR, byte-swapped) */
 static uint32_t img[W * HT];
@@ -326,14 +309,13 @@ static int kind = KIND_GEMENGD;
 /*
  * A motif lives in one segment of the circle and is mirrored or turned around
  * the middle. A form works out its whole path beforehand, as corner points
- * from the middle; flat = smoothing the sand on the way instead of digging.
+ * from the middle. The pattern simply goes over the one before.
  * Comparisons have some slack (EPS): the symmetry makes many distances equal,
  * and then the last bit of a sine must not decide. That is how the page and
  * this program make the same choices.
  */
 #define EPS 1e-6
 typedef struct { double x, y; } Pt;
-typedef struct { double x, y; int flat; } PathPt;
 
 /* Scratch memory for one pattern: only ever grows, all released at the end. */
 static struct chunk { struct chunk *next; } *scratch;
@@ -377,7 +359,7 @@ typedef LIST(int) Ints;
 
 static int form;                     /* which form is being drawn, 0 = the spiral below */
 static int lastForm = -1, bag;       /* forms still to come in this round, as bits */
-static PathPt *path;
+static Pt *path;
 static int path_n, path_cap, pathAt, pathOn;
 static double ix, iy;                /* place on the path; off the screen the ball doesn't follow */
 static int outside;
@@ -404,13 +386,13 @@ static void reverse(Pts *l)
 		l->v[j] = t;
 	}
 }
-static void add(Pt p, int flat)
+static void add(Pt p)
 {
 	if (path_n == path_cap) {
 		path_cap = path_cap ? path_cap * 2 : 4096;
 		path = check_mem(realloc(path, path_cap * sizeof *path));
 	}
-	path[path_n++] = (PathPt){ p.x, p.y, flat };
+	path[path_n++] = p;
 }
 
 static void restartForms(void)       /* a new bowl */
@@ -454,24 +436,6 @@ static Pt fold(int k, Pt p)
 	return place(pt(p.x * c - y * s, p.x * s + y * c));
 }
 
-/* ---- the path: smoothing, getting there ---- */
-static void addCircle(double r, double start, int flat)
-{
-	for (int i = 0; i <= 120; i++) add(polar(start + i / 120.0 * TAU, r), flat);
-}
-static void smoothIn(void)      /* from the ball to the rim, and in a spiral to the middle */
-{
-	double a = atan2(by - CY, bx - CX), turns = RP / PITCH_PX, N = ceil(turns * 120);
-	addCircle(RP, a, 1);
-	for (int i = 0; i <= N; i++) add(polar(a + i / N * turns * TAU, lerp(RP, 0, i / N)), 1);
-}
-static void smoothOut(double end)   /* from the middle to the rim, arriving at angle end */
-{
-	double turns = RP / PITCH_PX, N = ceil(turns * 120);
-	for (int i = 0; i <= N; i++) add(polar(end - (1 - i / N) * turns * TAU, lerp(0, RP, i / N)), 1);
-	addCircle(RP, end, 1);
-}
-static void addAll(const Pts *l) { for (int i = 0; i < l->n; i++) add(l->v[i], 0); }
 static int nearCentre(void) { return len(pt(bx - CX, by - CY)) < RP / 2; }
 static void rimLap(Pts *l)      /* once around the rim, from where the path is */
 {
@@ -1309,6 +1273,12 @@ static void startPath(void)
 	ix = bx - CX;
 	iy = by - CY;
 }
+static Pt spin(Pt p, int k)            /* k segments further round */
+{
+	if (!k) return p;
+	double c = cos(k * segA), s = sin(k * segA);
+	return pt(p.x * c - p.y * s, p.x * s + p.y * c);
+}
 static void newKaleidoscope(void)
 {
 	nSeg = (int)PICK(4, 6, 8, 12);             /* segments of 90, 60, 45 or 30 degrees */
@@ -1316,39 +1286,26 @@ static void newKaleidoscope(void)
 	mirror = rnd() < 0.5;
 	tilt = rnd() < 0.5 ? -M_PI / 2 : rnd() * TAU;   /* upright, or turned any way */
 	hand = rnd() < 0.5 ? 1 : -1;
-	path_n = 0;
+	Pts pts = form == 1 ? makeStar() : form == 2 ? makeFacets() : form == 3 ? makeWhirls() : form == 4 ? makeBraid() : makeCrystal();
 	Pt ball = pt(bx - CX, by - CY);
-	Pts pts;
-	if (form == 1 || form == 2) {              /* fills all the sand: the nearest end first */
-		pts = form == 1 ? makeStar() : makeFacets();
-		if (gap(ball, last_of(&pts)) < gap(ball, pts.v[0]) - EPS) reverse(&pts);
-		addAll(&pts);
-	} else if (form == 3) {
-		pts = makeWhirls();
-		if (nearCentre()) {
-			reverse(&pts);
-			smoothOut(atan2(pts.v[0].y, pts.v[0].x));
-		} else {
-			smoothIn();
-		}
-		addAll(&pts);
-	} else if (form == 4) {
-		pts = makeBraid();
-		smoothOut(atan2(pts.v[0].y, pts.v[0].x));
-		add(pts.v[0], 1);
-		addAll(&pts);
-	} else {                                   /* a closed line: start where the smoothing ends */
-		pts = makeCrystal();
-		int out = nearCentre(), s = 0;
+	double r = len(ball);
+	int near = nearCentre(), s = 0, k = 0;
+	if (form < 4) {                            /* from the inside out or back: start at the ball's end */
+		if (fabs(len(last_of(&pts)) - r) < fabs(len(pts.v[0]) - r) - EPS) reverse(&pts);
+	} else if (form == 5) {                    /* a closed line: start in the middle or at a tip near the rim */
 		for (int i = 1; i < pts.n; i++) {
 			double p = len(pts.v[i]), q = len(pts.v[s]);
-			if (out ? p > q + EPS : p < q - EPS) s = i;
+			if (near ? p < q - EPS : p > q + EPS) s = i;
 		}
-		if (out) smoothOut(atan2(pts.v[s].y, pts.v[s].x));
-		else smoothIn();
-		add(pts.v[s], 1);
-		for (int i = 0; i <= pts.n; i++) add(pts.v[(s + i) % pts.n], 0);
-		if (out && lastRide) add(pt(0, 0), 0);   /* the stem it started on, once more in full */
+	}
+	/* turn the whole by a number of segments, so that it starts as near the ball as it can */
+	for (int i = 1; i < nSeg; i++)
+		if (gap(spin(pts.v[s], i), ball) < gap(spin(pts.v[s], k), ball) - EPS) k = i;
+	path_n = 0;
+	for (int i = 0; i < pts.n; i++) add(spin(pts.v[(s + i) % pts.n], k));
+	if (form == 5) {
+		add(spin(pts.v[s], k));
+		if (!near && lastRide) add(pt(0, 0));   /* the stem it started on, once more in full */
 	}
 	scratch_free();
 	startPath();
@@ -1385,7 +1342,6 @@ static double pathStep(void)
 {
 	for (;;) {
 		double x, y;
-		int flat;
 		if (edgeLeft > 0) {
 			double go = min2(1, edgeLeft);
 			edgeS += edgeDir * go;
@@ -1393,10 +1349,9 @@ static double pathStep(void)
 			Pt p = edgePoint(edgeS);
 			x = p.x;
 			y = p.y;
-			flat = pathAt < path_n && path[pathAt].flat;
 		} else {
 			if (pathAt >= path_n) return -1;
-			PathPt q = path[pathAt];
+			Pt q = path[pathAt];
 			double dx = q.x - ix, dy = q.y - iy, d = sqrt(dx * dx + dy * dy);
 			if (d < 1e-6) {
 				pathAt++;
@@ -1427,7 +1382,6 @@ static double pathStep(void)
 			}
 			x = ix;
 			y = iy;
-			flat = q.flat;
 		}
 		x += CX;
 		y += CY;
@@ -1438,8 +1392,7 @@ static double pathStep(void)
 		}
 		bx = x;
 		by = y;
-		if (flat) smooth(bx, by);
-		else stamp(bx, by, ux, uy);
+		stamp(bx, by, ux, uy);
 		return dist;
 	}
 }
@@ -1548,7 +1501,7 @@ static void newScene(void)
 	if (from) {                               /* first ride to where the spiral starts */
 		posAt(theta, b);
 		path_n = 0;
-		add(pt(ox - CX, oy - CY), 0);
+		add(pt(ox - CX, oy - CY));
 		startPath();
 	}
 }
