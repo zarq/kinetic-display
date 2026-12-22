@@ -21,8 +21,10 @@ afhankelijkheden, op de lettertypen van Google Fonts na.
 - **Bak:** een ronde bak midden op het scherm, of schermvullend. Bij
   schermvullend loopt de kogel langs de rand van het scherm waar het patroon
   buiten beeld zou vallen. Wisselen strijkt het zand glad.
-- **Soort patroon:** gemengd, alleen golven of alleen lussen. De keuze gaat in
-  bij het volgende patroon.
+- **Soort patroon:** gemengd, alleen golven, alleen lussen of alleen
+  kaleidoscoop. De keuze gaat in bij het volgende patroon.
+- **Kogel en groef:** 1×, 1,5× of 2×, de maat van het lijstje. Wisselen strijkt
+  het zand glad.
 - **Licht:** drie kleuren.
 
 Een vast zaad kies je met een anker in het adres, bijvoorbeeld
@@ -33,12 +35,13 @@ Een vast zaad kies je met een anker in het adres, bijvoorbeeld
 De code in `index.html` bestaat uit drie delen die los van elkaar naar C over
 kunnen.
 
-1. **Generator.** Elk patroon is een spiraal van het midden naar de rand of
+1. **Generator.** Een golf of lus is een spiraal van het midden naar de rand of
    terug, waarvan de straal golft. Bij de soort "lussen" schuift de kogel ook
    heen en weer langs de cirkel, zodat hij zijn eigen spoor kruist zoals in
    een spirograaf. De buitenste punt van elke winding schuift precies één
    groefbreedte op, zodat een patroon al het oude zand overschrijft. Een
    patroon eindigt in het midden of aan de rand en het volgende begint daar.
+   De andere helft van de generator maakt de [kaleidoscoop](#kaleidoscoop).
 2. **Zand.** Een hoogtekaart van één byte per pixel. De kogel stempelt er een
    groef met opgeduwde randen in.
 3. **Licht.** Zet de helling van het zand om in een kleur uit een tabel van
@@ -47,39 +50,40 @@ kunnen.
 ## Op het lijstje
 
 `frame/zandtafel.c` volgt het script van de pagina deel voor deel en tekent
-voor dezelfde instellingen dezelfde hoogtekaart, bit voor bit (`make -C frame
-check`). Het systeem op de SD-kaart komt uit
+voor dezelfde instellingen dezelfde patronen, golven zelfs bit voor bit (`make
+-C frame check`). Het systeem op de SD-kaart komt uit
 [vphoto-frame-linux](https://github.com/zarq/vphoto-frame-linux), branch
 `pixstar`, dat deze repository als submodule opneemt. `frame/deploy.sh` zet
 een nieuwe versie op een draaiend lijstje, zonder de kaart opnieuw te
 schrijven.
 
-## Proef: kaleidoscoop
+## Kaleidoscoop
 
-`concepten/kaleidoscoop.html` onderzoekt een andere generator: een motief ligt
-vast in één segment van 90°, 60°, 45° of 30° en wordt rondom gespiegeld of
-gedraaid. Dat geeft hoekige vormen die met golven op een spiraal niet kunnen.
-De pagina laat vijf concepten zien in hetzelfde zand en licht, standaard met de
-spoorbreedte van het lijstje (2×). De simulatie en het C-programma zijn niet
-veranderd.
+Naast de spiraal zijn er vijf hoekige vormen. Een motief ligt vast in één
+segment van 90°, 60°, 45° of 30° en wordt rondom gespiegeld of gedraaid. Alles
+aan een patroon wordt geloot: de vorm, het segment, spiegelen of draaien, de
+stand van het geheel en de parameters van de vorm zelf.
 
-De kogel blijft in één ononderbroken lijn rijden. Mediane weg per patroon bij
-spoorbreedte 2×, over 480 varianten per concept, en de tijd die dat op het
-lijstje kost bij 30 pixels per seconde:
+Bij "gemengd" komen de zes vormen (de vijf hieronder en golven/lussen als
+zesde) elke ronde één keer langs, in willekeurige volgorde en nooit twee keer
+dezelfde achter elkaar. De kogel blijft in één ononderbroken lijn rijden.
+Gemiddelde weg per patroon in de ronde bak bij maat 2, en de tijd die dat op
+het lijstje kost bij 30 pixels per seconde:
 
-| Concept | Weg | Tijd | Oud patroon |
+| Vorm | Weg | Tijd | Oud patroon |
 | --- | --- | --- | --- |
-| Ster in ster | 49.000 px | 27 min | wist vanzelf, 0,2% blijft liggen |
-| Facetten | 57.000 px | 32 min | wist vanzelf |
-| Wervels | 82.000 px | 46 min | strijkt eerst glad |
-| Sterrenvlecht | 54.000 px | 30 min | strijkt eerst glad |
-| IJskristal | 48.000 px | 27 min | strijkt eerst glad |
+| Golven en lussen | 56.000 px | 31 min | wist vanzelf |
+| Ster in ster | 51.000 px | 28 min | wist vanzelf, op enkele tienden van een procent na |
+| Facetten | 56.000 px | 31 min | wist vanzelf |
+| Wervels | 84.000 px | 46 min | strijkt eerst glad |
+| Sterrenvlecht | 58.000 px | 32 min | strijkt eerst glad |
+| IJskristal | 47.000 px | 26 min | strijkt eerst glad |
 
-Een doolhof, met de kogel om een willekeurige boom heen, is geprobeerd en
-afgevallen: te chaotisch. Bij wervels en ijskristal vult de generator zelf de
-lege plekken op, zodat elke variant het vlak vult.
+Bij wervels en ijskristal vult de generator zelf de lege plekken op, zodat elke
+variant het vlak vult. Een doolhof is geprobeerd en afgevallen: te chaotisch.
 
-Een variant heeft een vast adres, bijvoorbeeld
+`concepten/kaleidoscoop.html` is de proef waar dit uit komt. Die laat de vormen
+naast elkaar zien; elke variant heeft een vast adres, bijvoorbeeld
 `concepten/kaleidoscoop.html#facetten-45-spiegel-2`.
 
 ## Wat het kost
@@ -89,13 +93,12 @@ Gemeten in de browser bij een kaart van 1024 × 768 pixels.
 | Onderdeel | Omvang |
 | --- | --- |
 | Zandkaart | 768 kB, één byte per pixel |
-| Toestand van de generator | ongeveer 100 bytes |
-| Werk per stap | een vierkant van 15 × 15 pixels |
-| Herhaling van de reeks | na ruim 180 miljoen patronen |
+| Toestand van de generator | ongeveer 100 bytes, plus de baan van een kaleidoscoop |
+| Werk per stap | een vierkant van 15 × 15 pixels bij maat 1, 27 × 27 bij maat 2 |
+| Herhaling van de reeks | na een paar miljoen patronen |
 
 De parameters van een patroon komen uit een xorshift32-generator met vier
-bytes toestand. Wie die vier bytes bewaart, gaat na een herstart verder waar
-de reeks was gebleven.
+bytes toestand.
 
 ## Het lijstje
 

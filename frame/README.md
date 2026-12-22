@@ -2,7 +2,8 @@
 
 De simulatie uit `../index.html` als programma in C, schermvullend op het
 scherm van de Pix-Star. Een kogel trekt patronen door het zand, het ene na
-het andere: golven, lussen en spiralen, elk over wat het vorige achterliet.
+het andere: golven, lussen, sterren, facetten, wervels, vlechten en
+ijskristallen, elk over wat het vorige achterliet.
 
 `zandtafel.c` volgt het script van de pagina deel voor deel en met dezelfde
 namen: de generator (de baan van de kogel), het zand (een hoogtekaart van
@@ -68,7 +69,7 @@ deed.
 | Enter | dit patroon meteen afmaken |
 | L | licht: warm, maan, amber |
 | B | bak: rond, vol (met vers zand) |
-| P | patronen: gemengd, golven, lussen (vanaf het volgende patroon) |
+| P | patronen: gemengd, golven, lussen, kaleidoscoop (vanaf het volgende patroon) |
 | R | harken: vers zand en een nieuw patroon |
 | H, ?, F1 | deze toetsen op het scherm, met de huidige instellingen |
 
@@ -106,8 +107,9 @@ Het programma zegt bij het starten welke versie het is (`git describe`, met
 
 ```
 zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
-          [--kind gemengd|golven|lussen] [--light warm|moon|amber]
-          [--size 0.7..2] [--font FILE.psf] [--state FILE] [--stats SECONDS]
+          [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
+          [--light warm|moon|amber] [--size 0.7..2]
+          [--font FILE.psf] [--state FILE] [--stats SECONDS]
 zandtafel --dump FILE.ppm [--scenes N] [--ball] [--osd TEXT] [dezelfde opties]
 zandtafel --version
 ```
@@ -117,7 +119,7 @@ zandtafel --version
 | `--seed N` | de reeks patronen; hetzelfde getal als `#zaad-N` op de pagina geeft dezelfde patronen |
 | `--speed` | snelheid van de kogel in pixels per seconde (standaard 30; op de pagina 643) |
 | `--bak` | `rond`: een ronde bak in een donkere lijst (standaard); `vol`: zand tot de randen |
-| `--kind` | `gemengd` (standaard), `golven` of `lussen` |
+| `--kind` | `gemengd` (standaard): alle vormen door elkaar; `golven`, `lussen`; `kaleidoscoop`: alle vijf de hoekige vormen, of één ervan: `ster`, `facetten`, `wervels`, `vlecht`, `kristal` |
 | `--light` | `warm`, `moon` of `amber` (standaard) |
 | `--size` | kogel en groeven, 0,7 tot 2: 1 is die van de pagina, 2 (standaard) is op het lijstje gekozen |
 | `--font`, `--state` | een ander lettertype of een ander bestand voor de bewaarde instellingen |
@@ -128,7 +130,7 @@ zandtafel --version
 ## Naast de pagina gelegd
 
 De generator trekt uit dezelfde xorshift32-reeks als de pagina, dus het
-programma is met het origineel te vergelijken, bij `--size 1`. `ref.js`
+programma is met het origineel te vergelijken. `ref.js`
 draait het script van `index.html` onder node met een nagebootste DOM en
 schrijft dezelfde twee bestanden als `--dump`.
 
@@ -144,9 +146,10 @@ systeem. Verandert `index.html` iets aan de patronen, dan geeft
 `make page-sha` de nieuwe hash.
 
 Voor golven zijn de hoogtekaarten bit voor bit gelijk, op een Mac en op de
-armv7-musl van het lijstje. Lussen en spiralen lopen lange paden van
+armv7-musl van het lijstje. Lussen en de kaleidoscoop lopen lange paden van
 `sin`/`cos`/`atan2`, waar libm en V8 in het laatste bit kunnen verschillen;
 na een reeks daarvan kan het beeld een paar pixels van de pagina afwijken,
-wat niet te zien is. `-ffp-contract=off` voorkomt dat de compiler
-vermenigvuldigen en optellen samenvoegt, wat meer van zulke verschillen zou
-geven.
+wat niet te zien is. De patronen zelf zijn dezelfde: keuzes in de generator
+hebben een speling (`EPS`), zodat zo'n laatste bit niet beslist.
+`-ffp-contract=off` voorkomt dat de compiler vermenigvuldigen en optellen
+samenvoegt, wat meer van zulke verschillen zou geven.

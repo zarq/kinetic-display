@@ -11,7 +11,8 @@
  * index.html#zaad-7 makes.
  *
  *   zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
- *             [--kind gemengd|golven|lussen] [--light warm|moon|amber]
+ *             [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
+ *             [--light warm|moon|amber]
  *   zandtafel --dump FILE.ppm [--scenes N] [--ball] [same options]
  *
  * --dump draws N whole patterns without a screen and writes the picture (and
@@ -160,6 +161,23 @@ static void stamp(double x, double y, double ux, double uy)
 	if (y1 > dy1) dy1 = y1;
 }
 
+/* Smoothing: the ball puts the sand back at its old height, with a very faint trace. */
+static void smooth(double x, double y)
+{
+	int cx = (int)jsround(x), cy = (int)jsround(y);
+	double z2 = size * size;
+	for (int py = cy - S; py <= cy + S; py++)
+		for (int px = cx - S; px <= cx + S; px++) {
+			double dx = px - x, dy = py - y, f = (dx * dx + dy * dy) / z2;
+			if (f < 25)
+				H[py * W + px] = (uint8_t)(H0 + size * (f * 0.36 - 5));
+		}
+	if (cx - S < dx0) dx0 = cx - S;
+	if (cy - S < dy0) dy0 = cy - S;
+	if (cx + S > dx1) dx1 = cx + S;
+	if (cy + S > dy1) dy1 = cy + S;
+}
+
 /* ---------- 3. light ---------- */
 /* XRGB8888, the screen's format (the page's ABGR, byte-swapped) */
 static uint32_t img[W * HT];
@@ -170,6 +188,7 @@ static int16_t spanL[HT], spanR[HT];   /* per row, where there is sand */
 
 static double theta, b, bx, by, ux = 1, uy, travelled;
 static int sceneNo;
+static void restartForms(void);
 
 /* Picks the bowl, smooths the sand and puts the ball in the middle. */
 static void setBak(int name)
@@ -214,6 +233,7 @@ static void setBak(int name)
 	ux = 1;
 	uy = 0;
 	sceneNo = 0;
+	restartForms();
 	dx0 = 0;
 	dy0 = 0;
 	dx1 = W - 1;
@@ -294,10 +314,1137 @@ static double rnd(void)
 #define PICK(...) pick((const double[]){ __VA_ARGS__ }, sizeof((const double[]){ __VA_ARGS__ }) / sizeof(double))
 static double pick(const double *list, size_t n) { return list[(int)(rnd() * n)]; }
 
-enum { KIND_GEMENGD, KIND_GOLVEN, KIND_LUSSEN };
-static const char *const KIND_NAMES[] = { "gemengd", "golven", "lussen" };
+/* gemengd is everything, kaleidoscoop the five forms after it; P goes along the first KIND_KEYS */
+enum { KIND_GEMENGD, KIND_GOLVEN, KIND_LUSSEN, KIND_KALEIDOSCOOP, KIND_STER, KINDS = KIND_STER + 5 };
+#define KIND_KEYS KIND_STER
+static const char *const KIND_NAMES[KINDS] = {
+	"gemengd", "golven", "lussen", "kaleidoscoop", "ster", "facetten", "wervels", "vlecht", "kristal"
+};
 static int kind = KIND_GEMENGD;
 
+/* ---------- 1b. generator: kaleidoscope ---------- */
+/*
+ * A motif lives in one segment of the circle and is mirrored or turned around
+ * the middle. A form works out its whole path beforehand, as corner points
+ * from the middle; flat = smoothing the sand on the way instead of digging.
+ * Comparisons have some slack (EPS): the symmetry makes many distances equal,
+ * and then the last bit of a sine must not decide. That is how the page and
+ * this program make the same choices.
+ */
+#define EPS 1e-6
+typedef struct { double x, y; } Pt;
+typedef struct { double x, y; int flat; } PathPt;
+
+/* Scratch memory for one pattern: only ever grows, all released at the end. */
+static struct chunk { struct chunk *next; } *scratch;
+static void *check_mem(void *p)
+{
+	if (!p) {
+		fprintf(stderr, "zandtafel: out of memory\n");
+		exit(1);
+	}
+	return p;
+}
+static void *scratch_get(size_t n)
+{
+	struct chunk *c = check_mem(malloc(16 + n));   /* 16: keeps what follows aligned */
+	c->next = scratch;
+	scratch = c;
+	return memset((char *)c + 16, 0, n);
+}
+static void scratch_free(void)
+{
+	while (scratch) {
+		struct chunk *c = scratch;
+		scratch = c->next;
+		free(c);
+	}
+}
+static void *scratch_grow(void *old, int n, int *cap, size_t item)
+{
+	*cap = *cap ? *cap * 2 : 16;
+	void *v = scratch_get(*cap * item);
+	if (n) memcpy(v, old, n * item);
+	return v;
+}
+#define LIST(T) struct { T *v; int n, cap; }
+#define PUSH(l, ...) do { \
+	if ((l)->n == (l)->cap) (l)->v = scratch_grow((l)->v, (l)->n, &(l)->cap, sizeof *(l)->v); \
+	(l)->v[(l)->n++] = (__VA_ARGS__); } while (0)
+typedef LIST(Pt) Pts;
+typedef LIST(double) Doubles;
+typedef LIST(int) Ints;
+
+static int form;                     /* which form is being drawn, 0 = the spiral below */
+static int lastForm = -1, bag;       /* forms still to come in this round, as bits */
+static PathPt *path;
+static int path_n, path_cap, pathAt, pathOn;
+static double ix, iy;                /* place on the path; off the screen the ball doesn't follow */
+static int outside;
+static double edgeS, edgeDir = 1, edgeLeft;
+static double segA = 1, tilt = 0, hand = 1;   /* the segment and how the whole is turned */
+static int nSeg = 6, mirror = 1;
+
+static int rnd_int(int a, int z) { return a + (int)floor(rnd() * (z - a + 1)); }
+static double range(double a, double z) { return a + rnd() * (z - a); }
+static double lerp(double a, double z, double t) { return a + (z - a) * t; }
+static double max2(double a, double z) { return a > z ? a : z; }
+static double min2(double a, double z) { return a < z ? a : z; }
+static Pt pt(double x, double y) { return (Pt){ x, y }; }
+static Pt mix(Pt p, Pt q, double t) { return pt(lerp(p.x, q.x, t), lerp(p.y, q.y, t)); }
+static double len(Pt p) { return sqrt(p.x * p.x + p.y * p.y); }
+static double gap(Pt p, Pt q) { return sqrt((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y)); }
+static Pt polar(double phi, double r) { return pt(r * cos(phi), r * sin(phi)); }
+static Pt last_of(const Pts *l) { return l->v[l->n - 1]; }
+static void reverse(Pts *l)
+{
+	for (int i = 0, j = l->n - 1; i < j; i++, j--) {
+		Pt t = l->v[i];
+		l->v[i] = l->v[j];
+		l->v[j] = t;
+	}
+}
+static void add(Pt p, int flat)
+{
+	if (path_n == path_cap) {
+		path_cap = path_cap ? path_cap * 2 : 4096;
+		path = check_mem(realloc(path, path_cap * sizeof *path));
+	}
+	path[path_n++] = (PathPt){ p.x, p.y, flat };
+}
+
+static void restartForms(void)       /* a new bowl */
+{
+	form = 0;
+	lastForm = -1;
+	bag = 0;
+	pathOn = 0;
+}
+
+/* Every round all forms come by once, in random order and never the same one
+ * twice in a row. */
+static int chooseForm(void)
+{
+	if (kind == KIND_GOLVEN || kind == KIND_LUSSEN) return 0;
+	if (kind >= KIND_STER) return kind - KIND_STER + 1;
+	int all = kind == KIND_GEMENGD ? 63 : 62, from = bag & all, n = 0, f = 0;
+	if (!from) {
+		bag = all;
+		from = lastForm >= 0 ? all & ~(1 << lastForm) : all;
+	}
+	for (int i = 0; i < 6; i++) n += from >> i & 1;
+	int k = (int)(rnd() * n);
+	for (int i = 0; i < 6; i++)
+		if (from >> i & 1 && k-- == 0) f = i;
+	bag &= ~(1 << f);
+	return f;
+}
+
+/* How the whole is turned, and within that the kaleidoscope: a point of the
+ * segment [0, segA] to segment k. */
+static Pt place(Pt p)
+{
+	double y = p.y * hand, c = cos(tilt), s = sin(tilt);
+	return pt(p.x * c - y * s, p.x * s + y * c);
+}
+static Pt fold(int k, Pt p)
+{
+	int flip = mirror && k % 2;
+	double a = (flip ? k + 1 : k) * segA, y = flip ? -p.y : p.y, c = cos(a), s = sin(a);
+	return place(pt(p.x * c - y * s, p.x * s + y * c));
+}
+
+/* ---- the path: smoothing, getting there ---- */
+static void addCircle(double r, double start, int flat)
+{
+	for (int i = 0; i <= 120; i++) add(polar(start + i / 120.0 * TAU, r), flat);
+}
+static void smoothIn(void)      /* from the ball to the rim, and in a spiral to the middle */
+{
+	double a = atan2(by - CY, bx - CX), turns = RP / PITCH_PX, N = ceil(turns * 120);
+	addCircle(RP, a, 1);
+	for (int i = 0; i <= N; i++) add(polar(a + i / N * turns * TAU, lerp(RP, 0, i / N)), 1);
+}
+static void smoothOut(double end)   /* from the middle to the rim, arriving at angle end */
+{
+	double turns = RP / PITCH_PX, N = ceil(turns * 120);
+	for (int i = 0; i <= N; i++) add(polar(end - (1 - i / N) * turns * TAU, lerp(0, RP, i / N)), 1);
+	addCircle(RP, end, 1);
+}
+static void addAll(const Pts *l) { for (int i = 0; i < l->n; i++) add(l->v[i], 0); }
+static int nearCentre(void) { return len(pt(bx - CX, by - CY)) < RP / 2; }
+static void rimLap(Pts *l)      /* once around the rim, from where the path is */
+{
+	Pt e = last_of(l);
+	double a = atan2(e.y, e.x);
+	for (int i = 0; i <= 120; i++) PUSH(l, polar(a + i / 120.0 * TAU, RP));
+}
+
+/* ---- a segment in polygons ---- */
+/* From the inside out. Takes the best of 40 tries: the one whose sharpest
+ * corner is the least sharp, so that there are no splinters. */
+#define POLY_MAX 48            /* an arc of 90 degrees in steps of 0.05, and two corners: 35 */
+typedef struct { Pt p[POLY_MAX]; int n; } Poly;
+typedef struct { Poly p[20]; int n; } Polys;   /* at most 2 + 3 * 3 + 3 = 14 */
+
+static double sharpest(const Polys *s)
+{
+	double m = 9;
+	for (int k = 0; k < s->n; k++) {
+		const Poly *q = &s->p[k];
+		for (int i = 0; i < q->n; i++) {
+			Pt p = q->p[i], a = q->p[(i + q->n - 1) % q->n], z = q->p[(i + 1) % q->n];
+			double l = gap(a, p) * gap(z, p), c = ((a.x - p.x) * (z.x - p.x) + (a.y - p.y) * (z.y - p.y)) / (l > 0 ? l : 1);
+			m = min2(m, acos(max2(-1, min2(1, c))));
+		}
+	}
+	return m;
+}
+static void poly3(Polys *s, Pt a, Pt q, Pt z)
+{
+	Poly *o = &s->p[s->n++];
+	o->p[0] = a;
+	o->p[1] = q;
+	o->p[2] = z;
+	o->n = 3;
+}
+static void arc(Poly *o, double from, double to, double arcStep)
+{
+	int m = (int)max2(1, ceil((to - from) / arcStep));
+	for (int i = 0; i <= m; i++) o->p[o->n++] = polar(lerp(from, to, (double)i / m), RP);
+}
+static void rays(double *v, int levels)
+{
+	double sum = 0;
+	for (int i = 0; i <= levels; i++) {
+		sum += range(0.55, 1.5);
+		v[i] = sum;
+	}
+	for (int i = 0; i <= levels; i++) v[i] = v[i] / sum * RP;
+}
+static void divide(Polys *s, double arcStep, int levels)
+{
+	const double A = segA;
+	double a[6], z[6];
+	const Pt O = { 0, 0 };
+	s->n = 0;
+	rays(a, levels);
+	rays(z, levels);
+	for (int k = 0; k < levels; k++) {
+		Pt A1 = polar(0, a[k]), B1 = polar(A, z[k]);
+		if (k == 0) {
+			if (rnd() < 0.5) {
+				Pt M = mix(A1, B1, range(0.3, 0.7));
+				poly3(s, O, A1, M);
+				poly3(s, O, M, B1);
+			} else {
+				poly3(s, O, A1, B1);
+			}
+			continue;
+		}
+		Pt A0 = polar(0, a[k - 1]), B0 = polar(A, z[k - 1]);
+		double t = rnd();
+		if (t < 0.3) {
+			poly3(s, A0, A1, B0);
+			poly3(s, A1, B1, B0);
+		} else if (t < 0.6) {
+			poly3(s, A0, A1, B1);
+			poly3(s, A0, B1, B0);
+		} else {
+			Pt M = mix(A1, B1, range(0.3, 0.7));
+			poly3(s, A0, A1, M);
+			poly3(s, A0, M, B0);
+			poly3(s, B0, M, B1);
+		}
+	}
+	/* the outer ring, up to the circle */
+	Pt A0 = polar(0, a[levels - 1]), B0 = polar(A, z[levels - 1]);
+	int w = (int)(rnd() * 4);
+	Poly *o;
+	if (w == 0) {
+		poly3(s, A0, polar(0, RP), B0);
+		o = &s->p[s->n++];
+		o->n = 0;
+		arc(o, 0, A, arcStep);
+		o->p[o->n++] = B0;
+	} else {
+		double f = w == 3 ? A : A * 0.5;
+		o = &s->p[s->n++];
+		o->n = 0;
+		o->p[o->n++] = A0;
+		arc(o, 0, f, arcStep);
+		poly3(s, A0, polar(f, RP), B0);
+		if (w != 3) {
+			o = &s->p[s->n++];
+			o->n = 0;
+			arc(o, f, A, arcStep);
+			o->p[o->n++] = B0;
+		}
+	}
+}
+static Polys polys;
+static void partition(double arcStep, int lo, int hi)
+{
+	static Polys q;
+	double score = -1;
+	for (int i = 0; i < 40; i++) {
+		divide(&q, arcStep, rnd_int(lo, hi));
+		double v = min2(0.5, sharpest(&q));
+		if (v > score + EPS) {
+			polys = q;
+			score = v;
+		}
+		if (v >= 0.5) break;
+	}
+}
+
+/*
+ * Fills all faces of all segments one after the other and travels between
+ * them along the borders, where it doesn't show because there is a groove
+ * anyway. A fill gives a path that starts and ends at a corner of its face.
+ */
+typedef struct { int i, k, n; Pt pts[POLY_MAX]; int at[POLY_MAX]; } Face;
+typedef struct { int start, end, frame; Pts pts; } Fill;
+typedef struct { Pt p; Ints to; double d; int prev; } Node;
+typedef LIST(Node) Nodes;
+
+static int nearest(const Pt *pts, int count, Pt p)
+{
+	int n = 0;
+	for (int i = 1; i < count; i++)
+		if (gap(pts[i], p) < gap(pts[n], p) - EPS) n = i;
+	return n;
+}
+static int has(const Ints *l, int v)
+{
+	for (int i = 0; i < l->n; i++)
+		if (l->v[i] == v) return 1;
+	return 0;
+}
+static int face_node(Nodes *nodes, Pt p)
+{
+	for (int i = 0; i < nodes->n; i++)
+		if (fabs(nodes->v[i].p.x - p.x) < 0.3 && fabs(nodes->v[i].p.y - p.y) < 0.3) return i;
+	PUSH(nodes, (Node){ .p = p, .prev = -1 });
+	return nodes->n - 1;
+}
+/* the shortest way along the borders (Dijkstra), added to pts without from */
+static void route(Nodes *nodes, Ints *open, int from, int to, Pts *pts)
+{
+	for (int i = 0; i < nodes->n; i++) {
+		nodes->v[i].d = 1e9;
+		nodes->v[i].prev = -1;
+	}
+	nodes->v[from].d = 0;
+	open->n = 0;
+	PUSH(open, from);
+	while (open->n) {
+		int m = 0;
+		for (int i = 1; i < open->n; i++)
+			if (nodes->v[open->v[i]].d < nodes->v[open->v[m]].d - EPS) m = i;
+		int ui = open->v[m];
+		memmove(open->v + m, open->v + m + 1, (open->n - m - 1) * sizeof *open->v);
+		open->n--;
+		if (ui == to) break;
+		const Node *u = &nodes->v[ui];
+		for (int j = 0; j < u->to.n; j++) {
+			Node *v = &nodes->v[u->to.v[j]];
+			double d = u->d + gap(u->p, v->p);
+			if (d < v->d - EPS) {
+				v->d = d;
+				v->prev = ui;
+				if (!has(open, u->to.v[j])) PUSH(open, u->to.v[j]);
+			}
+		}
+	}
+	int first = pts->n;
+	for (int v = to; v >= 0 && v != from; v = nodes->v[v].prev) PUSH(pts, nodes->v[v].p);
+	Pts back = { pts->v + first, pts->n - first, 0 };
+	reverse(&back);
+}
+static Pts fillPolys(void (*fill)(const Face *f, const Pt *at, Fill *r))
+{
+	Nodes nodes = { 0 };
+	Pts pts = { 0 };
+	Ints open = { 0 };
+	int count = polys.n * nSeg, at = -1;
+	Face *faces = scratch_get(count * sizeof *faces), *f = faces;
+	for (int i = 0; i < polys.n; i++)
+		for (int k = 0; k < nSeg; k++, f++) {
+			f->i = i;
+			f->k = k;
+			f->n = polys.p[i].n;
+			for (int j = 0; j < f->n; j++) f->pts[j] = fold(k, polys.p[i].p[j]);
+			for (int j = 0; j < f->n; j++) f->at[j] = face_node(&nodes, f->pts[j]);
+			for (int j = 0; j < f->n; j++) {
+				int u = f->at[j], v = f->at[(j + 1) % f->n];
+				if (u == v) continue;
+				if (!has(&nodes.v[u].to, v)) PUSH(&nodes.v[u].to, v);
+				if (!has(&nodes.v[v].to, u)) PUSH(&nodes.v[v].to, u);
+			}
+		}
+	for (f = faces; f < faces + count; f++) {
+		Fill r = { 0 };
+		Pt ap = at >= 0 ? nodes.v[at].p : pt(0, 0);
+		fill(f, at >= 0 ? &ap : NULL, &r);
+		if (at >= 0) route(&nodes, &open, at, f->at[r.start], &pts);
+		else PUSH(&pts, f->pts[r.start]);
+		for (int j = 0; j < r.pts.n; j++) PUSH(&pts, r.pts.v[j]);
+		if (r.frame)
+			for (int j = 0; j <= f->n; j++) PUSH(&pts, f->pts[(r.end + j) % f->n]);
+		at = f->at[r.end];
+	}
+	return pts;
+}
+
+/* ---- star: a spiral with a broken line for a profile ---- */
+/* Every winding is one groove bigger; the profile shifts along three key shapes. */
+typedef struct { double phi[6], r[6]; int n; } Profile;
+
+static Profile starProfile(int count, int saw)
+{
+	const double A = segA;
+	Profile best = { .n = 0 };
+	double score = -1;
+	for (int t = 0; t < 400; t++) {
+		Profile v = { .n = count + 2 };
+		v.phi[0] = 0;
+		v.r[0] = range(0.4, 1);
+		for (int i = 1; i <= count; i++) {
+			v.phi[i] = A * (i + range(-0.28, 0.28)) / (count + 1);
+			v.r[i] = range(0.4, 1);
+		}
+		v.phi[count + 1] = A;
+		v.r[count + 1] = mirror || saw ? range(0.4, 1) : v.r[0];
+		double top = 0, lo = 9, hi = 0, turn = 0;
+		for (int i = 0; i < v.n; i++) top = max2(top, v.r[i]);
+		for (int i = 0; i < v.n; i++) v.r[i] /= top;
+		for (int i = 1; i < v.n; i++) {
+			Pt p = polar(v.phi[i - 1], v.r[i - 1]), q = polar(v.phi[i], v.r[i]);
+			double h = fabs(p.x * q.y - p.y * q.x) / gap(p, q);
+			lo = min2(lo, h);
+			hi = max2(hi, h);
+			turn += fabs(v.r[i] - v.r[i - 1]);
+		}
+		if (lo / hi < 0.55) continue;   /* or the lines on one side get too close together */
+		turn *= range(0.6, 1);
+		if (turn > score) {
+			score = turn;
+			best = v;
+		}
+	}
+	if (!best.n)
+		for (int i = 0; i <= count + 1; i++) {
+			best.phi[i] = A * i / (count + 1);
+			best.r[i] = 1;
+			best.n = i + 1;
+		}
+	return best;
+}
+static Profile starShape(const Profile *keys, double bb)
+{
+	double t = min2(1.999, bb * 2), i = floor(t), f = t - i, s = f * f * (3 - 2 * f);
+	const Profile *a = &keys[(int)i], *z = a + 1;
+	Profile o = { .n = a->n };
+	for (int j = 0; j < o.n; j++) {
+		o.phi[j] = lerp(a->phi[j], z->phi[j], s);
+		o.r[j] = lerp(a->r[j], z->r[j], s);
+	}
+	return o;
+}
+static double starSpread(const Profile *keys, double bb)   /* how far a side shifts when b grows */
+{
+	const double e = 0.004;
+	Profile u = starShape(keys, bb), w = starShape(keys, bb + e);
+	double m = 0.2;
+	for (int i = 1; i < u.n; i++) {
+		Pt a0 = polar(u.phi[i - 1], u.r[i - 1] * bb), a1 = polar(u.phi[i], u.r[i] * bb);
+		double l = gap(a0, a1), d = l > 0 ? l : 1, nx = (a1.y - a0.y) / d, ny = -(a1.x - a0.x) / d;
+		Pt b0 = polar(w.phi[i - 1], w.r[i - 1] * (bb + e)), b1 = polar(w.phi[i], w.r[i] * (bb + e));
+		m = max2(m, ((b0.x - a0.x) * nx + (b0.y - a0.y) * ny) / e);
+		m = max2(m, ((b1.x - a1.x) * nx + (b1.y - a1.y) * ny) / e);
+	}
+	return m;
+}
+static Pts makeStar(void)
+{
+	const double A = segA;
+	int inner = A > 1.5 ? rnd_int(1, 4) : A > 1 ? rnd_int(1, 3) : A > 0.7 ? rnd_int(0, 2) : rnd_int(0, 1);
+	int saw = !mirror && rnd() < 0.5, count = !mirror && !saw && inner < 1 ? 1 : inner, m = count + 1;
+	Profile keys[3];
+	for (int i = 0; i < 3; i++) keys[i] = starProfile(count, saw);
+	if (rnd() < 0.25) keys[1] = keys[2] = keys[0];
+	Pts pts = { 0 };
+	PUSH(&pts, pt(0, 0));
+	double low = 1, bb = 0.01;
+	for (int i = 0; i < keys[2].n; i++) low = min2(low, keys[2].r[i]);
+	for (int guard = 4000; bb < 1 / low && guard > 0; guard--) {
+		double db = PITCH_PX / RP / starSpread(keys, bb) / nSeg;
+		for (int k = 0; k < nSeg; k++)
+			for (int i = 0; i <= m; i++) {
+				Profile v = starShape(keys, bb);
+				int j = mirror && k % 2 ? m - i : i;
+				Pt q = fold(k, polar(v.phi[j], v.r[j] * bb * RP)), p = last_of(&pts);
+				int N = len(q) > RP || len(p) > RP - 0.01 ? (int)max2(1, ceil(gap(p, q) / 4)) : 1;
+				for (int g = 1; g <= N; g++) {
+					Pt s = mix(p, q, (double)g / N);
+					double r = len(s);
+					PUSH(&pts, r > RP ? pt(s.x * RP / r, s.y * RP / r) : s);
+				}
+				if (i < m) bb += db / m;
+			}
+	}
+	rimLap(&pts);
+	return pts;
+}
+
+/* ---- facets: faces that each have their own direction of grooves ---- */
+static double dirs[20];
+static void facetFill(const Face *f, const Pt *at, Fill *r)
+{
+	Pt o = fold(f->k, pt(0, 0)), e = fold(f->k, pt(cos(dirs[f->i]), sin(dirs[f->i])));
+	double vx = e.x - o.x, vy = e.y - o.y, h[POLY_MAX], lo = 1e9, hi = -1e9;
+	for (int j = 0; j < f->n; j++) {
+		h[j] = f->pts[j].y * vx - f->pts[j].x * vy;
+		lo = min2(lo, h[j]);
+		hi = max2(hi, h[j]);
+	}
+	int m = (int)max2(1, jsround((hi - lo) / PITCH_PX));
+	Pts lines = { 0 };             /* two points a line */
+	for (int i = 1; i < m; i++) {
+		double c = lerp(lo, hi, (double)i / m);
+		Pt hit[2] = { { 0, 0 }, { 0, 0 } };
+		int n = 0;
+		for (int j = 0; j < f->n && n < 2; j++) {
+			int g = (j + 1) % f->n;
+			double a = h[j] - c, z = h[g] - c;
+			if ((a < 0) != (z < 0)) hit[n++] = mix(f->pts[j], f->pts[g], a / (a - z));
+		}
+		if (n < 2) continue;
+		int turn = (hit[1].x - hit[0].x) * vx + (hit[1].y - hit[0].y) * vy < 0;
+		PUSH(&lines, hit[turn]);
+		PUSH(&lines, hit[!turn]);
+	}
+	int n = lines.n / 2;
+	r->frame = 1;
+	if (!n) {
+		r->start = r->end = at ? nearest(f->pts, f->n, *at) : 0;
+		return;
+	}
+	int back = at && gap(lines.v[2 * (n - 1)], *at) < gap(lines.v[0], *at) - EPS;
+	for (int i = 0; i < n; i++) {
+		const Pt *l = &lines.v[2 * (back ? n - 1 - i : i)];
+		PUSH(&r->pts, l[i % 2]);
+		PUSH(&r->pts, l[1 - i % 2]);
+	}
+	r->start = nearest(f->pts, f->n, r->pts.v[0]);
+	r->end = nearest(f->pts, f->n, last_of(&r->pts));
+}
+static Pts makeFacets(void)
+{
+	double last = 0;
+	partition(0.05, 2, segA > 1 && size < 1.8 ? 4 : 3);
+	for (int i = 0; i < polys.n; i++) {
+		/* parallel to one of the long sides, and clearly unlike the face before */
+		const Poly *q = &polys.p[i];
+		double ok[POLY_MAX], most = -1, best = 0;
+		int n = 0;
+		for (int j = 0; j < q->n; j++) {
+			Pt p = q->p[j], z = q->p[(j + 1) % q->n];
+			if (gap(p, z) <= 25 * size) continue;
+			double a = atan2(z.y - p.y, z.x - p.x), d = 1;
+			if (i > 0) {
+				d = fmod(fmod(a - last, M_PI) + M_PI, M_PI);
+				d = min2(d, M_PI - d);
+			}
+			if (d > 0.45 + EPS) ok[n++] = a;
+			if (d > most + EPS) {
+				most = d;
+				best = a;
+			}
+		}
+		last = n ? pick(ok, n) : best;
+		dirs[i] = last;
+	}
+	return fillPolys(facetFill);
+}
+
+/* ---- whirls: every side starts a little further along the one before ---- */
+static int turns[20];
+static double stride;
+static void whirlFill(const Face *f, const Pt *at, Fill *r)
+{
+	typedef struct { Pt p; int j, up; } Corner;
+	LIST(Corner) v = { 0 };        /* corners; from head on they are the polygon that is still empty */
+	int n = f->n, s = at ? nearest(f->pts, n, *at) : 0, d = turns[f->i] ? 1 : n - 1, head = 0;
+	for (int j = 0; j < n; j++) PUSH(&v, (Corner){ f->pts[(s + d * j) % n], j, -1 });
+	while (v.n - head >= 3) {
+		Pt p = v.v[head].p, q = v.v[head + 1].p;
+		double l = gap(p, q);
+		if (l < stride * 1.3) {        /* side too short: that corner goes */
+			if (v.n - head == 3) break;
+			head++;
+			continue;
+		}
+		PUSH(&v, (Corner){ mix(p, q, stride / l), 0, head });
+		head++;
+	}
+	for (int i = 0; i < v.n; i++) PUSH(&r->pts, v.v[i].p);
+	int i = v.n - 1;
+	while (v.v[i].up >= 0) {               /* back along the arm, through grooves that are there */
+		i = v.v[i].up;
+		PUSH(&r->pts, v.v[i].p);
+	}
+	r->start = s;
+	r->end = (s + d * v.v[i].j) % n;
+}
+static Pts makeWhirls(void)
+{
+	partition(0.4, size < 1.3 ? 2 : 1, size < 1.3 ? 3 : size < 1.8 || segA > 1.2 ? 2 : 1);
+	for (int i = 0; i < polys.n; i++) turns[i] = rnd() < 0.75 ? i % 2 : 1 - i % 2;
+	stride = PITCH_PX * range(1.5, 1.9);
+	Pts pts = fillPolys(whirlFill);
+	rimLap(&pts);
+	return pts;
+}
+
+/* ---- braid: bands of three tracks that lie over each other ---- */
+/* A later band cuts through an earlier one and so seems to lie on top. */
+typedef LIST(Pts) Rings;
+
+static void ring(Rings *rings, const Pt *local, int n)
+{
+	Pts pts = { 0 };
+	for (int k = 0; k < nSeg; k++)
+		for (int i = 0; i < n; i++) {
+			Pt p = fold(k, local[mirror && k % 2 ? n - 1 - i : i]);
+			if (!pts.n || gap(p, last_of(&pts)) > 0.5) PUSH(&pts, p);
+		}
+	if (gap(pts.v[0], last_of(&pts)) < 0.5) pts.n--;
+	PUSH(rings, pts);
+}
+static void zig(Rings *rings, double a, double z)
+{
+	if (mirror) ring(rings, (Pt[]){ polar(0, a), polar(segA, z) }, 2);
+	else ring(rings, (Pt[]){ polar(0, a), polar(segA / 2, z), polar(segA, a) }, 3);
+}
+static int same_ring(const Pts *p, const Pts *q)
+{
+	if (p->n != q->n) return 0;
+	for (int i = 0; i < p->n; i++) {
+		int hit = 0;
+		for (int j = 0; j < q->n && !hit; j++) hit = gap(p->v[i], q->v[j]) < 1;
+		if (!hit) return 0;
+	}
+	return 1;
+}
+static Pt beside(const Pts *q, int i, double d)   /* corner i of the same ring, at distance d beside it */
+{
+	i %= q->n;
+	Pt p = q->v[i], a = q->v[(i + q->n - 1) % q->n], z = q->v[(i + 1) % q->n];
+	if (d == 0) return p;
+	double l1 = gap(a, p), l2 = gap(p, z);
+	double n1x = (p.y - a.y) / l1, n1y = (a.x - p.x) / l1, n2x = (z.y - p.y) / l2, n2y = (p.x - z.x) / l2;
+	double m = d / max2(0.12, 1 + n1x * n2x + n1y * n2y);
+	Pt o = pt(p.x + m * (n1x + n2x), p.y + m * (n1y + n2y));
+	double h = len(o);
+	return h > RP ? pt(o.x * RP / h, o.y * RP / h) : o;
+}
+static int cross(Pt p, Pt q, Pt a, Pt z, Pt *x)
+{
+	double dx = q.x - p.x, dy = q.y - p.y, ex = z.x - a.x, ey = z.y - a.y, den = dx * ey - dy * ex;
+	if (fabs(den) < 1e-6) return 0;
+	double t = ((a.x - p.x) * ey - (a.y - p.y) * ex) / den, u = ((a.x - p.x) * dy - (a.y - p.y) * dx) / den;
+	if (!(t > -1e-6 && t < 1 + 1e-6 && u > -1e-6 && u < 1 + 1e-6)) return 0;
+	*x = pt(p.x + dx * t, p.y + dy * t);
+	return 1;
+}
+static void laps(const Pts *q, Pt entry, int seg, Pts *out)   /* the three tracks of a band */
+{
+	const double apart = 9 * size;
+	int m = q->n;
+	double l = gap(q->v[seg], q->v[(seg + 1) % m]), f = gap(q->v[seg], entry) / (l > 0 ? l : 1);
+	for (int k = -1; k < 2; k++) {
+		double d = k < 0 ? -apart : k > 0 ? 0 : apart;
+		Pt e = mix(beside(q, seg, d), beside(q, seg + 1, d), f);
+		PUSH(out, e);
+		for (int i = 1; i <= m; i++) PUSH(out, beside(q, seg + i, d));
+		PUSH(out, e);
+	}
+}
+static Pts makeBraid(void)
+{
+	const double A = segA, RB = bak == BAK_VOL ? 0.8 * RP : RP;
+	Rings rings = { 0 };
+	/* radii from the outside in; each pair of bands swaps radius and so crosses */
+	int levels = size < 1.3 ? rnd_int(2, 4) : size < 1.8 ? rnd_int(2, 3) : nSeg > 6 ? 1 : 2;
+	double r[6] = { 0.93 * RB };
+	for (int i = 0; i < levels; i++) r[i + 1] = r[i] * (size < 1.3 ? range(0.52, 0.72) : range(0.44, 0.6));
+	if (nSeg > 6) {                                /* a star polygon across several segments */
+		int k = rnd_int(2, nSeg / 2 - 1), c = nSeg, z = k;
+		double turn = rnd() < 0.5 ? 0 : A / 2;
+		while (z) {                            /* greatest common divisor: that many separate rings */
+			int t = c % z;
+			c = z;
+			z = t;
+		}
+		for (int s = 0; s < c; s++) {
+			Pts q = { 0 };
+			for (int i = 0; i < nSeg / c; i++) PUSH(&q, place(polar(turn + (s + i * k) * A, r[0])));
+			PUSH(&rings, q);
+		}
+	} else if (mirror) {
+		ring(&rings, (Pt[]){ polar(0, r[0]), polar(A * 0.5, r[1]), polar(A, r[0]) }, 3);
+	} else {
+		zig(&rings, r[0], r[1]);
+	}
+	for (int i = 0; i < levels; i++) {
+		if (A > 1 && mirror) {
+			double m = A * PICK(0.25, 0.33, 0.5, 0.67, 0.75);
+			ring(&rings, (Pt[]){ polar(0, r[i]), polar(m, r[i + 1]), polar(A, r[i]) }, 3);
+			ring(&rings, (Pt[]){ polar(0, r[i + 1]), polar(m, r[i]), polar(A, r[i + 1]) }, 3);
+		} else {
+			zig(&rings, r[i], r[i + 1]);
+			zig(&rings, r[i + 1], r[i]);
+		}
+	}
+	for (int i = rings.n - 1; i > 0; i--)
+		for (int j = 0; j < i; j++)
+			if (same_ring(&rings.v[j], &rings.v[i])) {
+				memmove(rings.v + i, rings.v + i + 1, (rings.n - i - 1) * sizeof *rings.v);
+				rings.n--;
+				break;
+			}
+
+	/* After three laps the ball rides the middle track to a crossing with a next band. */
+	typedef struct { int cur, seg; Pt entry; Pts ride; } Leg;
+	LIST(Leg) trail = { 0 };
+	Pts out = { 0 };
+	char *done = scratch_get(rings.n);
+	int left = rings.n - 1, cur = 0, seg = 0;
+	Pt entry = rings.v[0].v[0];
+	laps(&rings.v[0], entry, 0, &out);
+	done[0] = 1;
+	while (left) {
+		const Pts *q = &rings.v[cur];
+		Pts ride = { 0 };
+		Pt hx = { 0, 0 };
+		int m = q->n, hit = 0, ho = 0, hj = 0;
+		for (int i = 0; i <= m && !hit; i++) {
+			Pt p = i ? q->v[(seg + i) % m] : entry, z = i == m ? entry : q->v[(seg + i + 1) % m], x;
+			for (int o = 0; o < rings.n; o++) {
+				if (done[o]) continue;
+				const Pts *w = &rings.v[o];
+				for (int j = 0; j < w->n; j++)
+					if (cross(p, z, w->v[j], w->v[(j + 1) % w->n], &x) && (!hit || gap(p, x) < gap(p, hx) - EPS)) {
+						hit = 1;
+						hx = x;
+						ho = o;
+						hj = j;
+					}
+			}
+			PUSH(&ride, hit ? hx : z);
+		}
+		if (hit) {
+			PUSH(&trail, (Leg){ cur, seg, entry, ride });
+			for (int i = 0; i < ride.n; i++) PUSH(&out, ride.v[i]);
+			cur = ho;
+			entry = hx;
+			seg = hj;
+			laps(&rings.v[cur], entry, seg, &out);
+			done[cur] = 1;
+			left--;
+		} else if (trail.n) {                  /* nothing crosses here any more: back to the band before */
+			const Leg *t = &trail.v[--trail.n];
+			for (int i = t->ride.n - 1; i >= 0; i--) PUSH(&out, t->ride.v[i]);
+			PUSH(&out, t->entry);
+			cur = t->cur;
+			entry = t->entry;
+			seg = t->seg;
+		} else {
+			break;
+		}
+	}
+	return out;
+}
+
+/* ---- crystal: branches that grow until they get too close to another ---- */
+static double toSeg(Pt p, Pt a, Pt z)      /* distance from p to the line a-z */
+{
+	double dx = z.x - a.x, dy = z.y - a.y, l = dx * dx + dy * dy;
+	double t = max2(0, min2(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (l > 0 ? l : 1)));
+	return gap(p, pt(a.x + dx * t, a.y + dy * t));
+}
+typedef struct { Pt a, z; double ang, c, s, len; Doubles *at; } Seg;   /* at: where its branches spring */
+static LIST(Seg) segs;
+static double room, branchB;               /* room between branches; the angle they make */
+
+static void seg_new(Pt a, double ang, double l, Doubles *at)
+{
+	double c = cos(ang), s = sin(ang);
+	PUSH(&segs, (Seg){ a, pt(a.x + c * l, a.y + s * l), ang, c, s, l, at });
+}
+static Pt on(int s, double t) { return pt(segs.v[s].a.x + segs.v[s].c * t, segs.v[s].a.y + segs.v[s].s * t); }
+
+/* How long can a branch get before it is too close to something else? 0 = nothing fits here. */
+static double space(int parent, double t, double ang, double want)
+{
+	Pt a = on(parent, t);
+	double c = cos(ang), s = sin(ang), sinA = sin(segA), cosA = cos(segA), before = 0, good = 0;
+	for (double l = 3; l <= want; l += 3) {
+		Pt p = pt(a.x + c * l, a.y + s * l);
+		double e = min2(p.y, p.x * sinA - p.y * cosA) * (mirror ? 2 : 1), near = min2(room, l + room * 0.75) - EPS;
+		if (len(p) > RP * 0.97 || (e < room - EPS && e < before - EPS)) break;
+		before = e;
+		int hit = 0;
+		for (int i = 0; i < segs.n && !hit; i++) hit = i != parent && toSeg(p, segs.v[i].a, segs.v[i].z) < near;
+		if (hit) break;
+		good = l;
+	}
+	return good < room * 0.8 ? 0 : good;
+}
+static int grow(int parent, double t, double ang, double want)   /* the new branch, or -1 */
+{
+	Doubles *at = segs.v[parent].at;
+	for (int i = 0; i < at->n; i++)
+		if (fabs(at->v[i] - t) < 2) {          /* almost the same point: spring together */
+			t = at->v[i];
+			break;
+		}
+	double l = space(parent, t, ang, want);
+	if (l == 0) return -1;
+	Pt a = on(parent, t);
+	PUSH(at, t);
+	seg_new(a, ang, l, scratch_get(sizeof(Doubles)));
+	return segs.n - 1;
+}
+static void branch(int s, int side, double most, double pitch, double f, double ph, double least)
+{
+	Ints made = { 0 };
+	double l = segs.v[s].len, ang = segs.v[s].ang;
+	for (double t = l - room * range(1, 2); t > room * 1.6 / sin(segA); t -= pitch) {
+		double u = t / l, want = most * (least + (1 - least) * (0.5 + 0.5 * sin(f * TAU * u + ph))) * min2(1, (1 - u) * 2.6 + 0.12);
+		int c = grow(s, t, ang + side * branchB, want);
+		if (c >= 0) PUSH(&made, c);
+	}
+	for (int i = 0; i < made.n; i++) {
+		int c = made.v[i];
+		for (double t = room * 1.4; t < segs.v[c].len - 4; t += room * 1.25)
+			for (int q = 1; q >= -1; q -= 2) grow(c, t, segs.v[c].ang + q * branchB, room * range(1.7, 1.8));
+	}
+}
+typedef struct { Pt a, z; } Edge;
+typedef LIST(Edge) Edges;
+static Pts aroundTree(const Edges *edges, double d);
+
+static int lastRide;
+static Pts makeCrystal(void)
+{
+	const double A = segA;
+	double d = rnd() < (size < 1.3 ? 0.3 : 0.75) ? 0 : 4.6 * size;
+	branchB = (nSeg % 3 ? 45 : 60) * M_PI / 180;
+	room = (d > 0 ? 20 : 13.5) * size;
+	segs.v = NULL;
+	segs.n = segs.cap = 0;
+	/* stems on both edges; when turning, the second is the next segment's first */
+	Doubles *at = scratch_get(sizeof *at);
+	seg_new(pt(0, 0), 0, RP * 0.97, at);
+	if (mirror) seg_new(pt(0, 0), A, RP * range(0.9, 0.97), scratch_get(sizeof *at));
+	else seg_new(pt(0, 0), A, RP * 0.97, at);
+	double pitch = room * range(1.3, 2.4) / sin(branchB), f = range(0.8, 2.2), ph = rnd() * TAU, least = range(0.35, 0.7);
+	branch(0, 1, RP * 0.75, pitch, f, ph, least);
+	branch(1, -1, RP * 0.6, pitch, f, ph, least);
+	/* keep filling the emptiest spot with the branch that gets furthest into it,
+	 * until there is no large empty space left */
+	typedef struct { Pt p; double bare; } Spot;
+	LIST(Spot) spots = { 0 };
+	for (double r = room; r < RP * 0.93; r += room / 2) {
+		int n = (int)max2(1, jsround(A * r / room * 2));
+		for (int i = 0; i <= n; i++) PUSH(&spots, (Spot){ polar(A * i / n, r), 1e9 });
+	}
+	for (int i = 0, seen = 0; i < 150; i++) {
+		for (; seen < segs.n; seen++)
+			for (int j = 0; j < spots.n; j++)
+				spots.v[j].bare = min2(spots.v[j].bare, toSeg(spots.v[j].p, segs.v[seen].a, segs.v[seen].z));
+		Spot *spot = spots.v;
+		for (int j = 0; j < spots.n; j++)
+			if (spots.v[j].bare > spot->bare + EPS) spot = &spots.v[j];
+		if (spot->bare < room * 1.2) break;
+		double near = spot->bare * 0.8, bt = 0, ba = 0, bl = 0;
+		int bs = -1;
+		for (int s = 0; s < segs.n; s++)
+			for (int q = 1; q >= -1; q -= 2) {
+				if ((s == 0 && q < 0) || (s == 1 && q > 0)) continue;
+				double ang = segs.v[s].ang + q * branchB, c = cos(ang), z = sin(ang);
+				for (double t = room; t < segs.v[s].len; t += room / 3) {
+					Pt a = on(s, t);
+					if (toSeg(spot->p, a, pt(a.x + c * RP, a.y + z * RP)) > room) continue;
+					double l = space(s, t, ang, gap(a, spot->p) + room * 2);
+					if (l == 0) continue;
+					double h = toSeg(spot->p, a, pt(a.x + c * l, a.y + z * l));
+					if (h < near - EPS) {
+						near = h;
+						bs = s;
+						bt = t;
+						ba = ang;
+						bl = l;
+					}
+				}
+			}
+		if (bs < 0 || grow(bs, bt, ba, bl) < 0) spot->bare = 0;   /* nothing fits here any more */
+	}
+	Edges edges = { 0 };
+	for (int s = 0; s < segs.n; s++) {             /* in order along the branch */
+		Doubles *l = segs.v[s].at;
+		for (int i = 1; i < l->n; i++) {
+			double t = l->v[i];
+			int j = i;
+			for (; j > 0 && l->v[j - 1] > t; j--) l->v[j] = l->v[j - 1];
+			l->v[j] = t;
+		}
+	}
+	for (int k = 0; k < nSeg; k++)
+		for (int s = 0; s < segs.n; s++) {
+			if (s == 1 && !mirror) continue;
+			const Doubles *l = segs.v[s].at;
+			double from = 0;
+			for (int i = 0; i <= l->n; i++) {
+				double to = i < l->n ? l->v[i] : segs.v[s].len;
+				if (to - from > 0.5) PUSH(&edges, (Edge){ fold(k, on(s, from)), fold(k, on(s, to)) });
+				from = to;
+			}
+		}
+	Pts pts = aroundTree(&edges, d);
+	/* When turning, the side branches are on one side of a stem: there or back
+	 * the ball rides it without detours. Make that the last time, for a clean groove. */
+	lastRide = d == 0 && !mirror;
+	if (lastRide && hand > 0) reverse(&pts);
+	return pts;
+}
+
+/*
+ * Walks around a tree at distance d, as one closed line; with d = 0 the ball
+ * rides every branch there and back through the same track.
+ */
+#define CELLS 128                          /* of 16 pixels, around the middle */
+typedef struct { int v; double a; } Out;
+typedef struct { Pt p; LIST(Out) to; int next; } TreeNode;
+typedef struct { TreeNode *v; int n, cap; int head[CELLS][CELLS]; } Tree;
+
+static int cell(double v)
+{
+	int c = (int)floor(v / 16) + CELLS / 2;
+	return c < 0 ? 0 : c >= CELLS ? CELLS - 1 : c;
+}
+static int tree_node(Tree *t, Pt p)
+{
+	for (int y = cell(p.y - 0.2); y <= cell(p.y + 0.2); y++)
+		for (int x = cell(p.x - 0.2); x <= cell(p.x + 0.2); x++)
+			for (int i = t->head[y][x]; i; i = t->v[i - 1].next)   /* index + 1, 0 = none */
+				if (fabs(t->v[i - 1].p.x - p.x) < 0.2 && fabs(t->v[i - 1].p.y - p.y) < 0.2) return i - 1;
+	PUSH(t, (TreeNode){ .p = p });
+	int *at = &t->head[cell(p.y)][cell(p.x)];
+	while (*at) at = &t->v[*at - 1].next;
+	*at = t->n;
+	return t->n - 1;
+}
+static void tree_link(Tree *t, int u, int v)       /* in order of angle */
+{
+	Out o = { v, atan2(t->v[v].p.y - t->v[u].p.y, t->v[v].p.x - t->v[u].p.x) };
+	PUSH(&t->v[u].to, o);
+	Out *l = t->v[u].to.v;
+	int j = t->v[u].to.n - 1;
+	for (; j > 0 && l[j - 1].a > o.a; j--) l[j] = l[j - 1];
+	l[j] = o;
+}
+static Pts aroundTree(const Edges *edges, double d)
+{
+	Tree *t = scratch_get(sizeof *t);
+	Pts pts = { 0 };
+	for (int i = 0; i < edges->n; i++) {
+		int u = tree_node(t, edges->v[i].a), v = tree_node(t, edges->v[i].z), known = u == v;
+		for (int j = 0; j < t->v[u].to.n && !known; j++) known = t->v[u].to.v[j].v == v;
+		if (known) continue;
+		tree_link(t, u, v);
+		tree_link(t, v, u);
+	}
+	int first = -1;
+	for (int i = 0; i < t->n; i++)
+		if (t->v[i].to.n == 1 && (first < 0 || len(t->v[i].p) > len(t->v[first].p) + EPS)) first = i;
+	if (first < 0) {                           /* no tree has no ends; but never walk into nothing */
+		PUSH(&pts, pt(0, 0));
+		return pts;
+	}
+	int u = first, v0 = t->v[first].to.v[0].v, v = v0;
+	for (int guard = 100000; guard > 0; guard--) {
+		const TreeNode *n = &t->v[v];
+		int i = 0;
+		while (i < n->to.n - 1 && n->to.v[i].v != u) i++;
+		int w = n->to.v[(i + 1) % n->to.n].v;
+		Pt p = t->v[u].p, q = n->p, z = t->v[w].p;
+		double l1 = gap(p, q), ex = (q.x - p.x) / l1, ey = (q.y - p.y) / l1;
+		if (d == 0) {
+			PUSH(&pts, q);
+		} else if (w == u) {
+			PUSH(&pts, pt(q.x + d * (ex + ey), q.y + d * (ey - ex)));
+			PUSH(&pts, pt(q.x + d * (ex - ey), q.y + d * (ey + ex)));
+		} else {
+			double l2 = gap(q, z), nx = (z.y - q.y) / l2, ny = -(z.x - q.x) / l2, m = d / max2(0.15, 1 + ey * nx - ex * ny);
+			PUSH(&pts, pt(q.x + m * (ey + nx), q.y + m * (ny - ex)));
+		}
+		u = v;
+		v = w;
+		if (u == first && v == v0) break;
+	}
+	return pts;
+}
+
+/* ---- a whole pattern ---- */
+static void startPath(void)
+{
+	pathOn = 1;
+	pathAt = 0;
+	outside = 0;
+	edgeLeft = 0;
+	ix = bx - CX;
+	iy = by - CY;
+}
+static void newKaleidoscope(void)
+{
+	nSeg = (int)PICK(4, 6, 8, 12);             /* segments of 90, 60, 45 or 30 degrees */
+	segA = TAU / nSeg;
+	mirror = rnd() < 0.5;
+	tilt = rnd() < 0.5 ? -M_PI / 2 : rnd() * TAU;   /* upright, or turned any way */
+	hand = rnd() < 0.5 ? 1 : -1;
+	path_n = 0;
+	Pt ball = pt(bx - CX, by - CY);
+	Pts pts;
+	if (form == 1 || form == 2) {              /* fills all the sand: the nearest end first */
+		pts = form == 1 ? makeStar() : makeFacets();
+		if (gap(ball, last_of(&pts)) < gap(ball, pts.v[0]) - EPS) reverse(&pts);
+		addAll(&pts);
+	} else if (form == 3) {
+		pts = makeWhirls();
+		if (nearCentre()) {
+			reverse(&pts);
+			smoothOut(atan2(pts.v[0].y, pts.v[0].x));
+		} else {
+			smoothIn();
+		}
+		addAll(&pts);
+	} else if (form == 4) {
+		pts = makeBraid();
+		smoothOut(atan2(pts.v[0].y, pts.v[0].x));
+		add(pts.v[0], 1);
+		addAll(&pts);
+	} else {                                   /* a closed line: start where the smoothing ends */
+		pts = makeCrystal();
+		int out = nearCentre(), s = 0;
+		for (int i = 1; i < pts.n; i++) {
+			double p = len(pts.v[i]), q = len(pts.v[s]);
+			if (out ? p > q + EPS : p < q - EPS) s = i;
+		}
+		if (out) smoothOut(atan2(pts.v[s].y, pts.v[s].x));
+		else smoothIn();
+		add(pts.v[s], 1);
+		for (int i = 0; i <= pts.n; i++) add(pts.v[(s + i) % pts.n], 0);
+		if (out && lastRide) add(pt(0, 0), 0);   /* the stem it started on, once more in full */
+	}
+	scratch_free();
+	startPath();
+}
+
+/* The edge of the screen as one line: s runs clockwise from the top left. */
+static double edgeAt(double x, double y)
+{
+	double l = x + HX, r = HX - x, t = y + HY, o = HY - y, m = min2(min2(l, r), min2(t, o));
+	if (m == t) return l;
+	if (m == r) return 2 * HX + t;
+	if (m == o) return 2 * HX + 2 * HY + r;
+	return 4 * HX + 2 * HY + o;
+}
+static Pt edgePoint(double s)
+{
+	double all = 4 * HX + 4 * HY;
+	if (s < 0) s += all;
+	if (s >= all) s -= all;
+	if (s < 2 * HX) return pt(s - HX, -HY);
+	s -= 2 * HX;
+	if (s < 2 * HY) return pt(HX, s - HY);
+	s -= 2 * HY;
+	if (s < 2 * HX) return pt(HX - s, HY);
+	return pt(-HX, HY - (s - 2 * HX));
+}
+
+/*
+ * One step along the path. Where the path is outside a full-screen bowl, the
+ * ball skips that part and follows the edge to where the path comes back.
+ * Returns the distance travelled, or -1 at the end.
+ */
+static double pathStep(void)
+{
+	for (;;) {
+		double x, y;
+		int flat;
+		if (edgeLeft > 0) {
+			double go = min2(1, edgeLeft);
+			edgeS += edgeDir * go;
+			edgeLeft -= go;
+			Pt p = edgePoint(edgeS);
+			x = p.x;
+			y = p.y;
+			flat = pathAt < path_n && path[pathAt].flat;
+		} else {
+			if (pathAt >= path_n) return -1;
+			PathPt q = path[pathAt];
+			double dx = q.x - ix, dy = q.y - iy, d = sqrt(dx * dx + dy * dy);
+			if (d < 1e-6) {
+				pathAt++;
+				continue;
+			}
+			if (d <= 1) {
+				ix = q.x;
+				iy = q.y;
+				pathAt++;
+			} else {
+				ix += dx / d;
+				iy += dy / d;
+			}
+			if (bak == BAK_VOL) {
+				if (fabs(ix) > HX || fabs(iy) > HY) {
+					outside = 1;
+					continue;
+				}
+				if (outside) {
+					outside = 0;
+					double all = 4 * HX + 4 * HY, from = edgeAt(bx - CX, by - CY), way = edgeAt(ix, iy) - from;
+					if (way < 0) way += all;
+					edgeS = from;
+					edgeDir = way <= all / 2 ? 1 : -1;
+					edgeLeft = way <= all / 2 ? way : all - way;
+					if (edgeLeft > 0) continue;
+				}
+			}
+			x = ix;
+			y = iy;
+			flat = q.flat;
+		}
+		x += CX;
+		y += CY;
+		double mx = x - bx, my = y - by, dist = sqrt(mx * mx + my * my);
+		if (dist > 0.05) {
+			ux = mx / dist;
+			uy = my / dist;
+		}
+		bx = x;
+		by = y;
+		if (flat) smooth(bx, by);
+		else stamp(bx, by, ux, uy);
+		return dist;
+	}
+}
+
+/* ---------- 1. generator: waves and loops ---------- */
 /* parameters of the current pattern */
 static struct {
 	double q, n1, n2, m0, c, e, f, bEnd, mEnd, bTaper, eps1, eps2, tau, sigma, reach;
@@ -311,9 +1458,19 @@ static struct {
  * one groove per winding, its troughs less, so all the sand gets rewritten.
  * The draws are in the page's order: a different order is a different pattern.
  */
+static void posAt(double th, double bb);
+static double ox = CX, oy = CY;
 static void newScene(void)
 {
 	sceneNo++;
+	int from = form;                           /* after a kaleidoscope the ball isn't in place yet */
+	form = chooseForm();
+	lastForm = form;
+	travelled = 0;
+	if (form) {
+		newKaleidoscope();
+		return;
+	}
 	int outward = b < 0.5;
 	double q = rnd() < 0.2 ? 2 : 1;            /* 2 = lobes that alternate */
 	int loops = kind == KIND_LUSSEN || (kind == KIND_GEMENGD && rnd() < 0.4);
@@ -388,7 +1545,12 @@ static void newScene(void)
 	sc.epsSum = fabs(eps1) * (1 - c) + fabs(eps2) * c;
 	sc.ds = 0.02;                             /* angle step, adapts */
 	b = outward ? 0 : bEnd;
-	travelled = 0;
+	if (from) {                               /* first ride to where the spiral starts */
+		posAt(theta, b);
+		path_n = 0;
+		add(pt(ox - CX, oy - CY), 0);
+		startPath();
+	}
 }
 
 static double depth(double bb)
@@ -410,7 +1572,6 @@ static double depth(double bb)
  * length of (gr, gt) is never more than b, so the outermost point stays on b.
  * In a full-screen bowl b = 1 is the corner of the screen.
  */
-static double ox = CX, oy = CY;
 static void posAt(double th, double bb)
 {
 	double p = sc.k1 * th + sc.ph1;
@@ -453,6 +1614,20 @@ static void posAt(double th, double bb)
 /* One step: the ball moves about one pixel. Returns the distance travelled. */
 static double step(void)
 {
+	if (pathOn) {
+		double d = pathStep();
+		if (d >= 0) {
+			travelled += d;
+			return d;
+		}
+		pathOn = 0;
+		if (form) {                       /* done: from here a spiral can go to the middle or the rim */
+			theta = atan2(by - CY, bx - CX);
+			b = nearCentre() ? 0 : 1;
+			newScene();
+			return 0;
+		}
+	}
 	/* how much b may grow per radian without leaving sand between windings */
 	double m = depth(b);
 	double dm = (depth(b + 0.004) - m) / 0.004;
@@ -837,9 +2012,9 @@ static void state_load(int have_speed, int have_light, int have_bak, int have_ki
 			double sp = strtod(v, NULL);
 			if (sp >= SPEED_MIN && sp <= SPEED_MAX) speed = sp;
 		}
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < KINDS; i++) {
 			char k[64];
-			if (sscanf(line, "light=%63s", k) == 1 && !have_light && !strcmp(k, LIGHT_NAMES[i])) light = i;
+			if (i < 3 && sscanf(line, "light=%63s", k) == 1 && !have_light && !strcmp(k, LIGHT_NAMES[i])) light = i;
 			if (sscanf(line, "kind=%63s", k) == 1 && !have_kind && !strcmp(k, KIND_NAMES[i])) kind = i;
 			if (i < 2 && sscanf(line, "bak=%63s", k) == 1 && !have_bak && !strcmp(k, BAK_NAMES[i])) bak = i;
 		}
@@ -1158,7 +2333,8 @@ static const char HELP[] =
 	"Enter    dit patroon afmaken\n"
 	"L        licht: warm, maan, amber\n"
 	"B        bak: rond, vol\n"
-	"P        patronen: gemengd, golven, lussen\n"
+	"P        patronen: gemengd, golven,\n"
+	"         lussen, kaleidoscoop\n"
 	"R        opnieuw harken\n"
 	"H        dit overzicht";
 
@@ -1260,7 +2436,7 @@ static int handle_key(int code, int repeat, double t)
 		settings_changed(t);
 		break;
 	case KEY_P:
-		kind = (kind + 1) % 3;
+		kind = kind < KIND_KEYS ? (kind + 1) % KIND_KEYS : 0;
 		osd_show(t, 3, 0, "patronen: %s  (vanaf het volgende)", KIND_NAMES[kind]);
 		settings_changed(t);
 		break;
@@ -1446,7 +2622,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--speed")) { speed = strtod(v, NULL); have_speed = 1; i++; }
 		else if (!strcmp(a, "--bak")) { bak = find_name(BAK_NAMES, 2, v, "bak"); have_bak = 1; i++; }
 		else if (!strcmp(a, "--ball")) { with_ball = 1; }
-		else if (!strcmp(a, "--kind")) { kind = find_name(KIND_NAMES, 3, v, "kind"); have_kind = 1; i++; }
+		else if (!strcmp(a, "--kind")) { kind = find_name(KIND_NAMES, KINDS, v, "kind"); have_kind = 1; i++; }
 		else if (!strcmp(a, "--light")) { light = find_name(LIGHT_NAMES, 3, v, "light"); have_light = 1; i++; }
 		else if (!strcmp(a, "--size")) { size = strtod(v, NULL); have_size = 1; i++; }
 		else if (!strcmp(a, "--font")) { font_path = v; i++; }
@@ -1458,7 +2634,8 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--dump")) { dump = v; i++; }
 		else if (!strcmp(a, "--scenes")) { scenes = atoi(v); i++; }
 		else {
-			fprintf(stderr, "usage: zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol] [--kind gemengd|golven|lussen]\n"
+			fprintf(stderr, "usage: zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol] [--kind KIND]\n"
+					"                 KIND: gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal\n"
 					"                 [--light warm|moon|amber] [--size 0.7..2 (1 = the page)]\n"
 					"                 [--font FILE.psf] [--state FILE] [--stats SECONDS]\n"
 					"                 [--dump FILE.ppm [--scenes N] [--ball] [--osd TEXT]]\n"
