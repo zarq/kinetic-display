@@ -17,6 +17,12 @@ Het draait op twee plekken, met dezelfde patronen:
 - **op een digitaal fotolijstje:** een Pix-Star van 10 inch, met een programma in
   C dat het scherm rechtstreeks aanstuurt ([frame/README.md](frame/README.md))
 
+<p align="center">
+  <img src="docs/afbeeldingen/lijstje.jpg" width="600" alt="Het fotolijstje op tafel, met een sterrenvlecht half getekend over het vorige patroon">
+  <br>
+  <em>De zandtafel op de Pix-Star, bezig aan een sterrenvlecht.</em>
+</p>
+
 ## Wat het tekent
 
 Zes soorten patronen wisselen elkaar af in willekeurige volgorde. Van elk
