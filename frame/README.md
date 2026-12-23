@@ -44,7 +44,9 @@ lijstje mee hoeft te veranderen, en wat niet.
 - Een DRM-apparaat (`/dev/dri/card*`) met een scherm van minstens
   1024 × 768, en geen ander programma dat het scherm vasthoudt.
 - Toetsenborden als `/dev/input/event*`; ingeplugde worden elke 2 seconden
-  gevonden.
+  gevonden. Ook de zeven knoppen van het frame (gpio-keys met KEY_OK erbij) en
+  zijn bewegingssensor (een gpio-keys-schakelaar, SW_FRONT_PROXIMITY); de
+  device tree van vphoto-frame-linux maakt die aan.
 - De achtergrondverlichting in `/sys/class/backlight/*`; zonder werken ↑ en ↓
   niet, de rest wel.
 - Het lettertype voor de tekstvakken op `/usr/share/zandtafel/osd.psf`
@@ -72,6 +74,25 @@ deed.
 | P | patronen: gemengd, golven, lussen, kaleidoscoop (vanaf het volgende patroon) |
 | R | harken: vers zand en een nieuw patroon |
 | H, ?, F1 | deze toetsen op het scherm, met de huidige instellingen |
+
+## Knoppen op het frame
+
+De zeven knoppen bovenop het Pix-Star, van links naar rechts:
+
+| Knop | | Toets |
+| --- | --- | --- |
+| ⌄ ⌃ | donkerder / helderder | ↓ ↑ |
+| ‹ › | langzamer / sneller | ← → |
+| ↩ terug | opnieuw harken | R |
+| ☰ menu | patronen: gemengd, golven, lussen, kaleidoscoop | P |
+| OK | licht: warm, maan, amber | L |
+
+Ingedrukt houden herhaalt bij de pijlen, net als op een toetsenbord. Naar
+de console gaat alleen met Esc op een toetsenbord.
+
+De bewegingssensor laat het scherm aan. Komt er na vijf minuten zonder
+beweging weer iemand langs, dan staan de knoppen twaalf seconden in beeld,
+behalve als er al een tekstvak staat.
 
 Wat de toetsen instellen (snelheid, licht, bak, patronen, grootte,
 helderheid) staat in `/var/lib/zandtafel/state` en geldt bij de volgende

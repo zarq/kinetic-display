@@ -2220,11 +2220,22 @@ static int present(void)
 	return 0;
 }
 
-/* ---------- keyboards: any key hands the screen back ---------- */
+/* ---------- input: keyboards, the frame's own buttons, its motion sensor ---------- */
 #define MAX_KBD 16
 static int kbd[MAX_KBD], nkbd;
 static char kbd_name[MAX_KBD][32];
+static int motion_on = -1;   /* the motion sensor's switch; -1: no sensor */
 
+static int has_bit(const unsigned long *bits, int b)
+{
+	return !!(bits[b / (8 * sizeof(long))] & (1UL << (b % (8 * sizeof(long)))));
+}
+
+/*
+ * What is opened: a keyboard (it has Esc), the Pix-Star's seven buttons (the
+ * gpio-keys of its DT: they have OK) and its motion sensor (a gpio-keys switch,
+ * SW_FRONT_PROXIMITY). Anything else, the power button too, is left alone.
+ */
 static void kbd_scan(void)
 {
 	DIR *d = opendir("/dev/input");
@@ -2240,13 +2251,26 @@ static void kbd_scan(void)
 		snprintf(path, sizeof path, "/dev/input/%.31s", de->d_name);
 		int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 		if (fd < 0) continue;
-		unsigned long bits[KEY_MAX / (8 * sizeof(long)) + 1] = { 0 };
-		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof bits), bits) < 0 ||
-		    !(bits[KEY_ESC / (8 * sizeof(long))] & (1UL << (KEY_ESC % (8 * sizeof(long)))))) {
+		unsigned long keys[KEY_MAX / (8 * sizeof(long)) + 1] = { 0 }, sw[SW_MAX / (8 * sizeof(long)) + 1] = { 0 };
+		int kb = 0, buttons = 0, sensor = 0;
+		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0) {
+			kb = has_bit(keys, KEY_ESC);
+			buttons = has_bit(keys, KEY_OK);
+		}
+		if (ioctl(fd, EVIOCGBIT(EV_SW, sizeof sw), sw) >= 0 && has_bit(sw, SW_FRONT_PROXIMITY)) {
+			memset(sw, 0, sizeof sw);
+			sensor = ioctl(fd, EVIOCGSW(sizeof sw), sw) >= 0;
+			if (sensor) motion_on = has_bit(sw, SW_FRONT_PROXIMITY);
+		}
+		if (kb)
+			fprintf(stderr, "zandtafel: keyboard %s: H shows the keys, Esc stops\n", path);
+		else if (buttons)
+			fprintf(stderr, "zandtafel: the frame's buttons %s\n", path);
+		else if (sensor)
+			fprintf(stderr, "zandtafel: motion sensor %s, now %s\n", path, motion_on ? "on" : "off");
+		else {
 			close(fd);
 			fd = -1;   /* remembered all the same, so it isn't opened again */
-		} else {
-			fprintf(stderr, "zandtafel: keyboard %s: H shows the keys, Esc stops\n", path);
 		}
 		kbd[nkbd] = fd;
 		snprintf(kbd_name[nkbd], sizeof kbd_name[nkbd], "%.31s", de->d_name);
@@ -2320,6 +2344,23 @@ static const char HELP[] =
 	"         lussen, kaleidoscoop\n"
 	"R        opnieuw harken\n"
 	"H        dit overzicht";
+
+/*
+ * The frame's own buttons, in their order on its top edge, left to right.
+ * The font has no ↩ or ☰, so those two are words. Shown when someone comes
+ * by after a quiet while (motion()).
+ */
+static const char BUTTONS[] =
+	"De knoppen bovenop, van links naar rechts\n"
+	"\n"
+	"↓ ↑     donkerder / helderder\n"
+	"‹ ›     langzamer / sneller\n"
+	"terug   opnieuw harken\n"
+	"menu    patronen: gemengd, golven,\n"
+	"        lussen, kaleidoscoop\n"
+	"OK      licht: warm, maan, amber";
+#define BUTTONS_SECS 12.0
+#define MOTION_QUIET 300.0   /* seconds without motion before the next shows the buttons */
 
 static double stats_every = 300;   /* seconds between the log's frame statistics */
 static double osd_until;           /* the box goes when this passes */
@@ -2407,6 +2448,7 @@ static int handle_key(int code, int repeat, double t)
 		osd_show(t, 2.5, 0, "patroon afgemaakt");
 		break;
 	case KEY_L:
+	case KEY_OK:     /* the frame's OK button */
 		light = (light + 1) % 3;
 		setLight(light);
 		osd_show(t, 2.5, 0, "licht: %s", LIGHT_SHOW[light]);
@@ -2419,11 +2461,13 @@ static int handle_key(int code, int repeat, double t)
 		settings_changed(t);
 		break;
 	case KEY_P:
+	case KEY_MENU:   /* the frame's menu button */
 		kind = kind < KIND_KEYS ? (kind + 1) % KIND_KEYS : 0;
 		osd_show(t, 3, 0, "patronen: %s  (vanaf het volgende)", KIND_NAMES[kind]);
 		settings_changed(t);
 		break;
 	case KEY_R:
+	case KEY_BACK:   /* the frame's back button */
 		freshTable(bak);
 		full_copy = 1;
 		osd_show(t, 2.5, 0, "opnieuw geharkt");
@@ -2456,16 +2500,40 @@ static int handle_key(int code, int repeat, double t)
 	return 0;
 }
 
-/* Every keyboard's pending keys. Returns 1 when one of them was Esc. */
+/*
+ * The motion sensor's switch. Someone coming by after MOTION_QUIET seconds
+ * without motion gets the buttons on the screen, unless a box is up already.
+ * The screen itself stays as it is.
+ */
+static double motion_off_at = -1e9;   /* when the sensor last went off */
+
+static void motion(int on, double t)
+{
+	if (on && motion_on == 0 && t - motion_off_at >= MOTION_QUIET && !osd_on) {
+		osd_show(t, BUTTONS_SECS, 1, "%s", BUTTONS);
+		if (motion_off_at < 0)
+			fprintf(stderr, "zandtafel: motion, the first since the start: the buttons on the screen\n");
+		else
+			fprintf(stderr, "zandtafel: motion after %.0f s without: the buttons on the screen\n",
+				t - motion_off_at);
+	}
+	if (!on && motion_on == 1) motion_off_at = t;
+	motion_on = on;
+}
+
+/* Every device's pending events. Returns 1 when one of them was Esc. */
 static int kbd_poll(double t)
 {
 	struct input_event ev;
 	for (int i = 0; i < nkbd; i++) {
 		if (kbd[i] < 0) continue;
 		ssize_t n;
-		while ((n = read(kbd[i], &ev, sizeof ev)) == sizeof ev)
+		while ((n = read(kbd[i], &ev, sizeof ev)) == sizeof ev) {
 			if (ev.type == EV_KEY && ev.value >= 1 && handle_key(ev.code, ev.value == 2, t))
 				return 1;
+			if (ev.type == EV_SW && ev.code == SW_FRONT_PROXIMITY)
+				motion(ev.value != 0, t);
+		}
 		if (n < 0 && errno == ENODEV) {   /* unplugged: forget it */
 			close(kbd[i]);
 			kbd[i] = -1;
