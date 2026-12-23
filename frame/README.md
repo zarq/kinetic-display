@@ -49,7 +49,10 @@ lijstje mee hoeft te veranderen, en wat niet.
   zijn bewegingssensor (een gpio-keys-schakelaar, SW_FRONT_PROXIMITY); de
   device tree van vphoto-frame-linux maakt die aan.
 - De achtergrondverlichting in `/sys/class/backlight/*`; zonder werken ↑ en ↓
-  niet, de rest wel.
+  niet, de rest wel. Liefst met fijne standen: het licht zon zet hem in
+  procenten van zijn maximum, en de device tree van vphoto-frame-linux geeft
+  er 101.
+- Een klok die klopt (NTP), voor het licht zon.
 - Het lettertype voor de tekstvakken op `/usr/share/zandtafel/osd.psf`
   (PSF2, nu Terminus vet 16 × 32 uit Alpine); zonder werken de toetsen, maar
   zonder tekst.
@@ -70,11 +73,11 @@ deed.
 | --- | --- |
 | Esc | stoppen en het scherm aan de console geven (`rc-service zandtafel start` brengt het terug) |
 | ← → | langzamer / sneller, ×1,25 per stap, van 2 tot 60.000 px/s zoals de schuif op de pagina |
-| ↑ ↓ | helderder / donkerder; 0 zet het scherm uit, Esc zet het weer aan |
+| ↑ ↓ | helderder / donkerder, in twaalf stappen van 5 % tot vol; ↓ op het minst zet het scherm uit, ↑ of Esc zet het weer aan. Bij het licht zon: lichter of donkerder dan de zon (zie onder) |
 | + − | kogel en groeven groter / kleiner (0,7× tot 2×, met vers zand) |
 | spatie | pauze / verder |
 | Enter | dit patroon meteen afmaken |
-| L | licht: warm, maan, amber |
+| L | licht: warm, maan, amber, zon |
 | B | bak: rond, vol (met vers zand) |
 | P | patronen: gemengd, golven, lussen, kaleidoscoop (vanaf het volgende patroon) |
 | R | harken: vers zand en een nieuw patroon |
@@ -90,7 +93,7 @@ De zeven knoppen bovenop het Pix-Star, van links naar rechts:
 | ‹ › | langzamer / sneller | ← → |
 | ↩ terug | opnieuw harken | R |
 | ☰ menu | patronen: gemengd, golven, lussen, kaleidoscoop | P |
-| OK | licht: warm, maan, amber | L |
+| OK | licht: warm, maan, amber, zon | L |
 
 Ingedrukt houden herhaalt bij de pijlen, net als op een toetsenbord. Naar
 de console gaat alleen met Esc op een toetsenbord.
@@ -100,7 +103,8 @@ beweging weer iemand langs, dan staan de knoppen twaalf seconden in beeld,
 behalve als er al een tekstvak staat.
 
 Wat de toetsen instellen (snelheid, licht, bak, patronen, grootte,
-helderheid) staat in `/var/lib/zandtafel/state` en geldt bij de volgende
+helderheid, en bij het licht zon hoeveel lichter of donkerder dan de zon)
+staat in `/var/lib/zandtafel/state` en geldt bij de volgende
 start, behalve waar `zandtafel.conf` iets anders zegt. Een uitgezet scherm
 wordt niet bewaard.
 
@@ -134,10 +138,11 @@ Het programma zegt bij het starten welke versie het is (`git describe`, met
 ```
 zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
           [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
-          [--light warm|moon|amber] [--size 0.7..2]
+          [--light zon|warm|moon|amber] [--plek LAT,LON] [--size 0.7..2]
           [--zand glijden|stempel] [--hoek GRADEN] [--gpu ja|nee]
           [--font FILE.psf] [--state FILE] [--stats SECONDS]
 zandtafel --dump FILE.ppm [--scenes N | --proefbaan] [--ball] [--osd TEXT] [dezelfde opties]
+zandtafel [--zon GRADEN | --dagduur MINUTEN] [dezelfde opties]
 zandtafel --gpu-test FILE.ppm
 zandtafel --version
 ```
@@ -148,7 +153,10 @@ zandtafel --version
 | `--speed` | snelheid van de kogel in pixels per seconde (standaard 30; op de pagina 643) |
 | `--bak` | `rond`: een ronde bak in een donkere lijst (standaard); `vol`: zand tot de randen |
 | `--kind` | `gemengd` (standaard): alle vormen door elkaar; `golven`, `lussen`; `kaleidoscoop`: alle vijf de hoekige vormen, of één ervan: `ster`, `facetten`, `wervels`, `vlecht`, `kristal` |
-| `--light` | `warm`, `moon` of `amber` (standaard) |
+| `--light` | `zon` (standaard): het licht volgt de zon, zie onder; of een vast licht: `warm`, `moon` of `amber` |
+| `--plek` | waar de zon staat: breedte en lengte in graden noord en oost, zoals `52.10,5.18` (De Bilt, de standaard) |
+| `--zon` | de zon staat stil, zoveel graden boven de horizon (onder: negatief): om het licht te bekijken, ook met `--dump` |
+| `--dagduur` | een dag duurt zoveel minuten: om het licht een dag te zien doorlopen |
 | `--size` | kogel en groeven, 0,7 tot 2: 1 is die van de pagina, 2 (standaard) is op het lijstje gekozen |
 | `--zand` | `glijden` (standaard): zand dat opzij gaat en wegglijdt, zie hieronder; `stempel`: het oude model van de pagina |
 | `--hoek` | de storthoek van het zand in graden, 10 tot 80 (standaard 30) |
@@ -188,6 +196,35 @@ patroon en grootte. Dat uitrekenen kost op het lijstje zo'n 9 seconden, dus
 het programma bewaart de bak in `/var/lib/zandtafel/geharkt-*.zand` (3 MB) en
 laadt hem daarna in 0,04 s. In de naam zit een hash van alles waarmee de bak
 gemaakt is: een andere hoek of grootte geeft een nieuw bestand.
+
+## Licht dat de zon volgt
+
+Met `--light zon` volgt het licht de stand van de zon op de plek van het
+lijstje (`--plek`). Het programma rekent die uit met de klok, die het
+lijstje met NTP gelijk zet (de korte sommen van de USNO, op een tiende graad;
+is de klok niet gezet, dan is het dag). Elke halve minuut kijkt het of het
+licht veranderd is.
+
+| Zon | Licht | Achtergrondverlichting |
+| --- | --- | --- |
+| 8° of meer onder de horizon | zwak roodoranje, 1800 K, een kwart van de sterkte | 5 % |
+| 12° of meer erboven | helder wit, 6500 K | vol |
+
+Daartussen gaat het langs een halve cosinus: de kleurtemperatuur in mired
+(een miljoen gedeeld door de kelvins, waar gelijke stappen er gelijk
+uitzien), de sterkte in lineair licht en de achtergrondverlichting in
+gelijke verhoudingen. De kleur van het licht is die van een zwart lichaam,
+over de kleur van het zand onder wit licht; de kogel staat in hetzelfde
+licht. In De Bilt is het op 24 december van 11:10 tot 14:09 helder wit
+en vanaf 17:27 nacht; op 21 juni van 06:58 tot 20:25, en nacht van 23:16
+tot 04:08.
+
+↑ en ↓ maken het dan een stap lichter of donkerder dan de zon, en dat
+blijft zo. Overdag gaat het niet boven vol, 's nachts niet onder 5 %;
+wie overdag tot vol gaat of 's nachts tot 5 %, volgt de zon weer precies.
+Een achtergrondverlichting van 1 % was op het lijstje te donker. De device
+tree van het lijstje geeft daarvoor 101 standen in plaats van 11: met
+stappen van 10 % zou de schemering verspringen.
 
 ## Licht en de GPU
 

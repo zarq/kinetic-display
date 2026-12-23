@@ -40,11 +40,19 @@ keer hetzelfde.
 Golven en lussen zijn samen één soort: een spiraal waarvan de straal golft. De
 andere vijf werken als een [kaleidoscoop](#kaleidoscoop).
 
-Het zand kan ook het hele scherm vullen, en er zijn drie kleuren licht:
+Het zand kan ook het hele scherm vullen, en er zijn drie vaste kleuren licht:
 
 | Amber | Warm | Maanlicht |
 | :---: | :---: | :---: |
 | <img src="docs/afbeeldingen/vol-amber.jpg" width="260" alt="Wervels, schermvullend in amber licht"> | <img src="docs/afbeeldingen/vol-warm.jpg" width="260" alt="Sterrenvlecht, schermvullend in warm licht"> | <img src="docs/afbeeldingen/vol-maan.jpg" width="260" alt="Golven, schermvullend in maanlicht"> |
+
+Het vierde licht, zon, volgt de stand van de zon: 's nachts zwak roodoranje,
+overdag helder wit, en daartussen een geleidelijke overgang. Op het lijstje
+gaat de achtergrondverlichting mee, van 5 % 's nachts tot vol overdag.
+
+| Nacht | Zonsopgang | Ochtend | Dag |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/afbeeldingen/zon-nacht.jpg" width="190" alt="De vlecht in zwak roodoranje licht, de zon 10° onder de horizon"> | <img src="docs/afbeeldingen/zon-opgang.jpg" width="190" alt="De vlecht in oranje licht, de zon op de horizon"> | <img src="docs/afbeeldingen/zon-ochtend.jpg" width="190" alt="De vlecht in warm, bijna wit licht, de zon 6° boven de horizon"> | <img src="docs/afbeeldingen/zon-dag.jpg" width="190" alt="De vlecht in helder wit licht"> |
 
 ## Bekijken
 
@@ -64,7 +72,9 @@ afhankelijkheden, op de lettertypen van Google Fonts na.
   kaleidoscoop. De keuze gaat in bij het volgende patroon.
 - **Kogel en groef:** 1×, 1,5× of 2×, de maat van het lijstje. Wisselen strijkt
   het zand glad.
-- **Licht:** drie kleuren.
+- **Licht:** drie vaste kleuren, of de zon (standaard). Bij de zon schuift
+  "Tijd van de dag" door de dag van vandaag, en zet "nu" het weer op de
+  klok. De zon staat hier boven De Bilt.
 
 Een vast zaad kies je met een anker in het adres, bijvoorbeeld
 `index.html#zaad-7`. Zonder anker krijgt elke keer laden een nieuwe reeks.
@@ -93,7 +103,8 @@ kunnen.
    gewijzigd. Daaroverheen ligt de korrel van het zand, een naadloze tegel
    van 512 × 512, waarin hier en daar een korrel zacht oplicht. De kogel is
    van staal: hij krijgt de kleur van het licht en spiegelt naar zijn rand
-   toe het zand.
+   toe het zand. Bij het licht zon hangen de kleur en de sterkte af van hoe
+   hoog de zon staat, uitgerekend uit de klok voor een vaste plek.
 
 ## Op het lijstje
 

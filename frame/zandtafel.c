@@ -15,14 +15,16 @@
  *
  *   zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
  *             [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
- *             [--light warm|moon|amber] [--size 0.7..2]
+ *             [--light zon|warm|moon|amber] [--plek LAT,LON] [--size 0.7..2]
  *             [--zand glijden|stempel] [--hoek DEGREES] [--gpu ja|nee]
- *   zandtafel --dump FILE.ppm [--scenes N] [--ball] [same options]
+ *             [--zon DEGREES | --dagduur MINUTES]
+ *   zandtafel --dump FILE.ppm [--scenes N | --proefbaan] [--ball] [same options]
  *   zandtafel --gpu-test FILE.ppm
  *
  * --dump draws N whole patterns without a screen and writes the picture (and
  * FILE.ppm.h, the raw height map): the check against the browser on any
- * machine. On the frame it runs until SIGTERM/SIGINT, or until a key is
+ * machine. The light zon, the default, follows the sun over --plek, and with
+ * it the backlight. On the frame it runs until SIGTERM/SIGINT, or until a key is
  * pressed on a keyboard (any input device with an Esc key); closing the DRM
  * device hands the screen back to the console.
  */
@@ -500,7 +502,9 @@ static void setBak(int name)
 	dy1 = HT - 1;
 }
 
-static const char *const LIGHT_NAMES[] = { "warm", "moon", "amber" };
+enum { LIGHT_WARM, LIGHT_MOON, LIGHT_AMBER, LIGHT_ZON, LIGHT_N };
+static const char *const LIGHT_NAMES[LIGHT_N] = { "warm", "moon", "amber", "zon" };
+/* the fixed lights: shadow, flat sand and highlight, the sand's colour in it */
 static const double LIGHTS[3][3][3] = {
 	{ { 46, 36, 28 }, { 203, 183, 150 }, { 255, 247, 226 } },
 	{ { 22, 29, 40 }, { 150, 168, 188 }, { 240, 247, 255 } },
@@ -518,7 +522,13 @@ static const double LIGHTS[3][3][3] = {
  */
 static double BALL_COL[4][3], BALL_ENV[3];   /* the gradient's colours and the sand's, 0 to 255 */
 #define BALL_ENVK 0.55
-static void ball_light(int l)
+static double to_lin(double c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+static double to_srgb(double c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055; }
+
+/* L: the light's three colours. f: for the sun, the light it is under, per
+ * channel in linear light against the day's; the ball is then made as by day,
+ * under SAND, and lit by f like the sand */
+static void ball_light(const double L[3][3], const double *f)
 {
 	static const double grey[4] = { 252, 178, 105, 62 }, k[4] = { 0.5, 0.12, 0.12, 0.12 };
 	uint32_t e = PAL[112];
@@ -526,18 +536,112 @@ static void ball_light(int l)
 	BALL_ENV[1] = e >> 8 & 255;
 	BALL_ENV[2] = e & 255;
 	for (int i = 0; i < 4; i++) {
-		const double *c = LIGHTS[l][i == 0 ? 2 : 1];
+		const double *c = L[i == 0 ? 2 : 1];
 		double lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
 		for (int ch = 0; ch < 3; ch++) {
 			double v = grey[i] * (1 + k[i] * (c[ch] / lum - 1));
-			BALL_COL[i][ch] = v > 255 ? 255 : v;
+			v = v > 255 ? 255 : v;
+			BALL_COL[i][ch] = f ? 255 * to_srgb(to_lin(v / 255) * f[ch]) : v;
 		}
 	}
 }
 
-static void setLight(int l)
+/*
+ * --light zon: the light follows the sun where the frame stands (--plek),
+ * and so does the backlight, from BL_NIGHT at night to full by day.
+ * From night, the sun SUN_NIGHT degrees below the horizon, to day, SUN_DAY
+ * above it, the light goes from a faint red-orange to a bright white along
+ * half a cosine: its colour temperature in mired (a million over the
+ * kelvins, where equal steps look equal), its strength in linear light.
+ * SAND is the sand under white light; the light's colour is a black body's
+ * (Tanner Helland's fit, good from 1000 to 6600 K), relative to that at
+ * K_DAY, so that the day shows SAND as it is.
+ */
+static double sun_lat = 52.10, sun_lon = 5.18;   /* --plek: De Bilt, the middle of the country */
+static double sun_fixed = NAN;    /* --zon DEGREES: the sun stands still there, to try the light */
+static double day_secs;           /* --dagduur MINUTES: a day goes by in that time, to see it change */
+static double sun_h, sun_k;       /* what the light shows now: the sun's height and the kelvins */
+static double sun_bl = 1;         /* and the backlight it wants, a fraction of the most */
+#define BL_NIGHT 0.05             /* the backlight at night, and the least that isn't off: 1 % was too dark */
+#define SUN_NIGHT -8.0
+#define SUN_DAY 12.0
+#define K_NIGHT 1800.0
+#define I_NIGHT 0.25
+#define K_DAY 6500.0
+static const double SAND[3][3] = { { 44, 39, 34 }, { 208, 194, 168 }, { 255, 251, 242 } };
+
+/* the clock the sun goes by, in seconds since 1970 (UTC); --dagduur speeds it up */
+static double sun_clock(void)
 {
-	const double (*L)[3] = LIGHTS[l];
+	static double t0 = -1;
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	double t = ts.tv_sec + ts.tv_nsec * 1e-9;
+	if (day_secs > 0) {
+		if (t0 < 0) t0 = t;
+		t = t0 + (t - t0) * 86400 / day_secs;
+	}
+	return t;
+}
+
+/* the sun's height above the horizon in degrees, at time t (the USNO's short sums, to a tenth of a degree) */
+static double sun_height(double t)
+{
+	if (!isnan(sun_fixed)) return sun_fixed;
+	if (t < 1.6e9) return 90;   /* the clock isn't set (before 2020): call it day */
+	const double rad = M_PI / 180;
+	double d = t / 86400 - 10957.5;   /* days since 2000-01-01 12:00 UTC */
+	double g = fmod(357.529 + 0.98560028 * d, 360) * rad;
+	double q = fmod(280.459 + 0.98564736 * d, 360);
+	double L = (q + 1.915 * sin(g) + 0.020 * sin(2 * g)) * rad;
+	double e = (23.439 - 0.00000036 * d) * rad;
+	double ra = atan2(cos(e) * sin(L), cos(L)), dec = asin(sin(e) * sin(L));
+	double gmst = fmod(18.697374558 + 24.06570982441908 * d, 24);
+	double ha = (gmst * 15 + sun_lon) * rad - ra, lat = sun_lat * rad;
+	return asin(sin(lat) * sin(dec) + cos(lat) * cos(dec) * cos(ha)) / rad;
+}
+
+/* a black body at k kelvins, linear, as 0 to 1 per channel */
+static void kelvin_lin(double k, double c[3])
+{
+	double t = k / 100;
+	double v[3] = {
+		t <= 66 ? 255 : 329.698727446 * pow(t - 60, -0.1332047592),
+		t <= 66 ? 99.4708025861 * log(t) - 161.1195681661 : 288.1221695283 * pow(t - 60, -0.0755148492),
+		t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * log(t - 10) - 305.0447927307,
+	};
+	for (int i = 0; i < 3; i++)
+		c[i] = to_lin((v[i] < 0 ? 0 : v[i] > 255 ? 255 : v[i]) / 255);
+}
+
+/* the sun's light at height h: its three colours into L, and per channel f (see ball_light()) */
+static void sun_light(double h, double L[3][3], double f[3])
+{
+	double x = (h - SUN_NIGHT) / (SUN_DAY - SUN_NIGHT);
+	x = x < 0 ? 0 : x > 1 ? 1 : x;
+	double s = (1 - cos(M_PI * x)) / 2;
+	double mired = 1e6 / K_NIGHT + (1e6 / K_DAY - 1e6 / K_NIGHT) * s;
+	double strength = I_NIGHT + (1 - I_NIGHT) * s, c[3], day[3];
+	sun_k = 1e6 / mired;
+	sun_bl = pow(BL_NIGHT, 1 - s);   /* the same curve, in equal ratios: even steps for the eye */
+	kelvin_lin(sun_k, c);
+	kelvin_lin(K_DAY, day);
+	for (int ch = 0; ch < 3; ch++)
+		f[ch] = c[ch] / day[ch] * strength;
+	for (int i = 0; i < 3; i++)
+		for (int ch = 0; ch < 3; ch++) {
+			double v = to_lin(SAND[i][ch] / 255) * f[ch];
+			L[i][ch] = 255 * to_srgb(v > 1 ? 1 : v);
+		}
+}
+
+static int gpu_on;   /* the GPU draws the picture: no img needed */
+static int repaint;  /* the GPU draws the whole screen anew: a new palette, the same sand */
+
+/* the palette for the light's colours L, and the ball's (f: ball_light()); nothing happens if they stay the same */
+static void set_colours(const double L[3][3], const double *f)
+{
+	uint32_t pal[256];
 	for (int s = 0; s < 256; s++) {
 		const double *a = s < 128 ? L[0] : L[1];
 		const double *e = s < 128 ? L[1] : L[2];
@@ -545,14 +649,35 @@ static void setLight(int l)
 		int r = (int)(a[0] + (e[0] - a[0]) * t);
 		int g = (int)(a[1] + (e[1] - a[1]) * t);
 		int bl = (int)(a[2] + (e[2] - a[2]) * t);
-		PAL[s] = (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)bl;
+		pal[s] = (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)bl;
 	}
-	ball_light(l);
+	double col[4][3];
+	memcpy(col, BALL_COL, sizeof col);
+	int same = pal_gen && !memcmp(pal, PAL, sizeof pal);
+	memcpy(PAL, pal, sizeof pal);
+	ball_light(f ? SAND : L, f);   /* after PAL: its BALL_ENV is PAL[112] */
+	if (same && !memcmp(col, BALL_COL, sizeof col))
+		return;
 	pal_gen++;
+	if (gpu_on) {   /* the sand's surface in NM stays as it is */
+		repaint = 1;
+		return;
+	}
 	dx0 = 0;
 	dy0 = 0;
 	dx1 = W - 1;
 	dy1 = HT - 1;
+}
+
+static void setLight(int l)
+{
+	if (l == LIGHT_ZON) {
+		double L[3][3], f[3];
+		sun_h = sun_height(sun_clock());
+		sun_light(sun_h, L, f);
+		set_colours((const double (*)[3])L, f);
+	} else
+		set_colours(LIGHTS[l], NULL);
 }
 
 /*
@@ -609,7 +734,6 @@ static int relight_stempel(int r[4])
  * sand, 128 the round bowl's rim, 0 the screen around it.
  */
 static uint32_t GR[512 * 512];   /* R G: the grain's slope, B: its colour, A: how much it glints */
-static int gpu_on;               /* the GPU draws the picture: no img needed */
 static const float SL_ENC = 64, CAV_ENC = 48;
 static const float LZ = 0.9f, WRAP = 0.6f, CONTRAST = 0.75f, GRAIN_N = 0.07f, ALBEDO = 0.05f;
 /* a glint: from lam GLINT_AT up, to GLINT brighter (of the palette's 1) at lam 1 */
@@ -2240,9 +2364,9 @@ static uint32_t seed0;
 /* The defaults are what was chosen on the Pix-Star frame (2026-12-21): slow,
  * amber light, the biggest ball and grooves. The page's are 643 px/s, warm, 1. */
 static double speed = 30;    /* px/s */
-static int light = 2;        /* amber */
+static int light = LIGHT_ZON;
 static __attribute__((unused)) int paused;
-static __attribute__((unused)) const char *const LIGHT_SHOW[] = { "warm", "maan", "amber" };   /* as the page labels them */
+static __attribute__((unused)) const char *const LIGHT_SHOW[LIGHT_N] = { "warm", "maan", "amber", "zon" };   /* as the page labels them */
 #define SPEED_MIN 2.0        /* the page's slider: 2 to 60.000 px/s */
 #define SPEED_MAX 60000.0
 
@@ -2534,7 +2658,15 @@ static __attribute__((unused)) void fmt_speed(char *out, size_t n, double v)
 
 /* ---------- settings kept between runs: what the keys changed ---------- */
 static const char *state_path = "/var/lib/zandtafel/state";
-static int saved_brightness = -1;
+/*
+ * The backlight, as a fraction of its most. The fixed lights: what the keys
+ * set (brightness, BL_NIGHT to 1). The light zon: the sun's (sun_bl) moved by
+ * zon_shift steps of the keys, lighter (+) or darker (-). Neither goes below
+ * BL_NIGHT: lower is off, and only the keys turn it off.
+ */
+static double brightness = -1;   /* -1: not set; keep what the backlight has */
+static double zon_shift;
+static __attribute__((unused)) int bl_off;   /* ↓ at the least: the screen off until ↑ */
 
 /* Each value only where the command line didn't set it. */
 static void state_load(int have_speed, int have_light, int have_bak, int have_kind, int have_size)
@@ -2549,7 +2681,7 @@ static void state_load(int have_speed, int have_light, int have_bak, int have_ki
 		}
 		for (int i = 0; i < KINDS; i++) {
 			char k[64];
-			if (i < 3 && sscanf(line, "light=%63s", k) == 1 && !have_light && !strcmp(k, LIGHT_NAMES[i])) light = i;
+			if (i < LIGHT_N && sscanf(line, "light=%63s", k) == 1 && !have_light && !strcmp(k, LIGHT_NAMES[i])) light = i;
 			if (sscanf(line, "kind=%63s", k) == 1 && !have_kind && !strcmp(k, KIND_NAMES[i])) kind = i;
 			if (i < 2 && sscanf(line, "bak=%63s", k) == 1 && !have_bak && !strcmp(k, BAK_NAMES[i])) bak = i;
 		}
@@ -2557,13 +2689,17 @@ static void state_load(int have_speed, int have_light, int have_bak, int have_ki
 			double sz = strtod(v, NULL);
 			if (sz >= SIZE_LO && sz <= SIZE_HI) size = sz;
 		}
-		int br;
-		if (sscanf(line, "brightness=%d", &br) == 1 && br > 0) saved_brightness = br;
+		double br;
+		if (sscanf(line, "brightness=%lf", &br) == 1 && br > 0) {
+			if (br > 1) br /= 10;   /* written before 2026-12-23: a level of 10 */
+			brightness = br < BL_NIGHT ? BL_NIGHT : br > 1 ? 1 : br;
+		}
+		if (sscanf(line, "zon_shift=%lf", &br) == 1 && fabs(br) < 20) zon_shift = br;
 	}
 	fclose(f);
 }
 
-static __attribute__((unused)) void state_save(int brightness)
+static __attribute__((unused)) void state_save(void)
 {
 	char dir[256], tmp[300];
 	snprintf(dir, sizeof dir, "%s", state_path);
@@ -2574,7 +2710,8 @@ static __attribute__((unused)) void state_save(int brightness)
 	if (!f) return;
 	fprintf(f, "speed=%.2f\nlight=%s\nbak=%s\nkind=%s\nsize=%.2f\n", speed, LIGHT_NAMES[light], BAK_NAMES[bak],
 		KIND_NAMES[kind], size);
-	if (brightness > 0) fprintf(f, "brightness=%d\n", brightness);   /* "off" is never kept */
+	if (brightness > 0) fprintf(f, "brightness=%.3f\n", brightness);   /* "off" is never kept */
+	fprintf(f, "zon_shift=%.2f\n", zon_shift);
 	if (fclose(f) == 0) rename(tmp, state_path);
 }
 
@@ -2884,6 +3021,24 @@ static void bl_set(int v)
 	if (v > 0) bl_on = v;
 }
 
+#define BL_STEP 1.2835688421125162   /* 20^(1/12): a key's step, twelve from BL_NIGHT to full */
+
+/* what the backlight should show now, a fraction of its most */
+static double bl_want(void)
+{
+	double f = light == LIGHT_ZON ? sun_bl * pow(BL_STEP, zon_shift) : brightness;
+	return f < BL_NIGHT ? BL_NIGHT : f > 1 ? 1 : f;
+}
+
+/* the backlight to what it should be; it writes only a level that changes */
+static void bl_update(void)
+{
+	if (bl_max <= 0 || (light != LIGHT_ZON && brightness < 0)) return;
+	int v = bl_off ? 0 : (int)lround(bl_want() * bl_max);
+	if (!bl_off && v < 1) v = 1;
+	if (v != bl_level) bl_set(v);
+}
+
 /* ---------- the keys ---------- */
 static const char HELP[] =
 	"Toetsen\n"
@@ -2894,7 +3049,7 @@ static const char HELP[] =
 	"+ -      groter / kleiner\n"
 	"spatie   pauze / verder\n"
 	"Enter    dit patroon afmaken\n"
-	"L        licht: warm, maan, amber\n"
+	"L        licht: warm, maan, amber, zon\n"
 	"B        bak: rond, vol\n"
 	"P        patronen: gemengd, golven,\n"
 	"         lussen, kaleidoscoop\n"
@@ -2914,7 +3069,7 @@ static const char BUTTONS[] =
 	"terug   opnieuw harken\n"
 	"menu    patronen: gemengd, golven,\n"
 	"        lussen, kaleidoscoop\n"
-	"OK      licht: warm, maan, amber";
+	"OK      licht: warm, maan, amber, zon";
 #define BUTTONS_SECS 12.0
 #define MOTION_QUIET 300.0   /* seconds without motion before the next shows the buttons */
 
@@ -2967,9 +3122,26 @@ static int handle_key(int code, int repeat, double t)
 			osd_show(t, 2.5, 0, "helderheid: niet te regelen");
 			break;
 		}
-		bl_set(bl_level + (code == KEY_UP ? 1 : -1));
-		if (bl_level == 0) osd_show(t, 2.5, 0, "scherm uit  (↑: weer aan)");
-		else osd_show(t, 2.5, 0, "helderheid %d/%d", bl_level, bl_max);
+		/* a step from what it shows, so every press shows; at the least, ↓ turns it off */
+		if (bl_off) {
+			if (code == KEY_UP) bl_off = 0;
+		} else if (code == KEY_DOWN && bl_want() <= BL_NIGHT * 1.001) {
+			bl_off = 1;
+		} else {
+			double f = bl_want() * (code == KEY_UP ? BL_STEP : 1 / BL_STEP);
+			f = f < BL_NIGHT ? BL_NIGHT : f > 1 ? 1 : f;
+			if (light == LIGHT_ZON) zon_shift = log(f / sun_bl) / log(BL_STEP);
+			else brightness = f;
+		}
+		bl_update();
+		int pct = (int)lround(100.0 * bl_level / bl_max);
+		if (bl_off)
+			osd_show(t, 2.5, 0, "scherm uit  (↑: weer aan)");
+		else if (light == LIGHT_ZON)
+			osd_show(t, 3, 0, "helderheid %d %%, %s", pct, fabs(zon_shift) < 0.05 ? "met de zon mee"
+				 : zon_shift > 0 ? "lichter dan de zon" : "donkerder dan de zon");
+		else
+			osd_show(t, 2.5, 0, "helderheid %d %%", pct);
 		settings_changed(t);
 		break;
 	case KEY_EQUAL:   /* + */
@@ -3005,9 +3177,13 @@ static int handle_key(int code, int repeat, double t)
 		break;
 	case KEY_L:
 	case KEY_OK:     /* the frame's OK button */
-		light = (light + 1) % 3;
+		light = (light + 1) % LIGHT_N;
 		setLight(light);
-		osd_show(t, 2.5, 0, "licht: %s", LIGHT_SHOW[light]);
+		bl_update();
+		if (light == LIGHT_ZON)
+			osd_show(t, 4, 0, "licht: zon, %.0f° boven de horizon, %.0f K", sun_h, sun_k);
+		else
+			osd_show(t, 2.5, 0, "licht: %s", LIGHT_SHOW[light]);
 		settings_changed(t);
 		break;
 	case KEY_B:
@@ -3871,7 +4047,8 @@ static int run(void)
 	signal(SIGTERM, on_signal);
 	signal(SIGINT, on_signal);
 	bl_init();
-	if (saved_brightness > 0 && bl_max > 0 && saved_brightness != bl_level) bl_set(saved_brightness);
+	if (brightness < 0 && bl_max > 0) brightness = bl_level > 0 ? (double)bl_level / bl_max : 1;
+	bl_update();
 	kbd_scan();
 	full_copy = 1;   /* the first two frames: each buffer gets the whole picture */
 	if (want_gpu && zand == ZAND_GLIJDEN && gpu_start() == 0) {
@@ -3889,6 +4066,7 @@ static int run(void)
 	int failed = 0;
 
 	double last = now(), budget = 0, scanAt = last, statAt = last, busy = 0, b_steps = 0, b_sand = 0, b_ball = 0;
+	double sunAt = last;
 	long frames = 0, steps = 0;
 	int ball[4] = { 0, 0, -1, -1 };   /* where the ball was drawn last */
 	int prev[8][4], nprev = 0;        /* what the last frame changed: the buffer drawn into now lacks it */
@@ -3915,6 +4093,10 @@ static int run(void)
 				gpu_upload(all);
 				gpu_damage(0, 0, W - 1, HT - 1);
 				full_copy = 0;
+			}
+			if (repaint) {   /* a new palette: all of it, from the NM it has */
+				gpu_damage(0, 0, W - 1, HT - 1);
+				repaint = 0;
 			}
 			if (relight(r)) {
 				g_area += (double)(r[2] - r[0] + 1) * (r[3] - r[1] + 1);
@@ -3997,8 +4179,15 @@ static int run(void)
 			esc = 1;
 			break;
 		}
-		if (state_at >= 0 && t >= state_at) { state_save(bl_level); state_at = -1; }
+		if (state_at >= 0 && t >= state_at) { state_save(); state_at = -1; }
 		if (t - scanAt > 2) { scanAt = t; kbd_scan(); }
+		/* the sun's light: every half minute, or faster when the day goes by faster; a
+		 * palette that comes out the same changes nothing */
+		if (light == LIGHT_ZON && t - sunAt > (day_secs > 0 ? 0.5 : 30)) {
+			sunAt = t;
+			setLight(LIGHT_ZON);
+			bl_update();
+		}
 		if (t - statAt > stats_every) {
 			fprintf(stderr, "zandtafel: pattern %d, %.1f frames/s, %.0f steps/s, %.1f ms work per frame "
 				"(steps %.1f, sand %.1f, %s %.1f)", sceneNo, frames / (t - statAt), steps / (t - statAt),
@@ -4007,6 +4196,8 @@ static int run(void)
 			if (gpu_on)
 				fprintf(stderr, "; of the sand %.1f sending it up, %.0f px a frame; %ld frames drawn whole, %ld in %.1f parts, GPU at %s",
 					1000 * g_up / frames, g_area / frames, g_whole, g_parts, g_parts ? (double)g_rects / g_parts : 0.0, gpu_clock());
+			if (light == LIGHT_ZON)
+				fprintf(stderr, "; sun %.1f° up, light %.0f K, backlight %d/%d", sun_h, sun_k, bl_level, bl_max);
 			fputc('\n', stderr);
 			g_whole = 0;
 			g_parts = 0;
@@ -4025,7 +4216,7 @@ static int run(void)
 			full_copy = 1;
 		}
 	}
-	if (state_at >= 0) state_save(bl_level);
+	if (state_at >= 0) state_save();
 	/* the console has to be seen: a screen turned off with ↓ comes back on */
 	if (esc && bl_max > 0 && bl_level == 0) bl_set(bl_on > 0 ? bl_on : bl_max);
 	close(drm_fd);   /* the console takes the screen back */
@@ -4048,7 +4239,16 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--ball")) { with_ball = 1; }
 		else if (!strcmp(a, "--proefbaan")) { proef = 1; }
 		else if (!strcmp(a, "--kind")) { kind = find_name(KIND_NAMES, KINDS, v, "kind"); have_kind = 1; i++; }
-		else if (!strcmp(a, "--light")) { light = find_name(LIGHT_NAMES, 3, v, "light"); have_light = 1; i++; }
+		else if (!strcmp(a, "--light")) { light = find_name(LIGHT_NAMES, LIGHT_N, v, "light"); have_light = 1; i++; }
+		else if (!strcmp(a, "--plek")) {
+			if (sscanf(v, "%lf,%lf", &sun_lat, &sun_lon) != 2 || fabs(sun_lat) > 90 || fabs(sun_lon) > 180) {
+				fprintf(stderr, "zandtafel: --plek LAT,LON, in degrees north and east, as 52.10,5.18\n");
+				return 2;
+			}
+			i++;
+		}
+		else if (!strcmp(a, "--zon")) { sun_fixed = strtod(v, NULL); i++; }
+		else if (!strcmp(a, "--dagduur")) { day_secs = 60 * strtod(v, NULL); i++; }
 		else if (!strcmp(a, "--size")) { size = strtod(v, NULL); have_size = 1; i++; }
 		else if (!strcmp(a, "--zand")) { zand = find_name(ZAND_NAMES, 2, v, "zand"); i++; }
 		else if (!strcmp(a, "--hoek")) { hoek = strtod(v, NULL); i++; }
@@ -4065,7 +4265,8 @@ int main(int argc, char **argv)
 		else {
 			fprintf(stderr, "usage: zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol] [--kind KIND]\n"
 					"                 KIND: gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal\n"
-					"                 [--light warm|moon|amber] [--size 0.7..2 (1 = the page)]\n"
+					"                 [--light zon|warm|moon|amber] [--size 0.7..2 (1 = the page)]\n"
+					"                 [--plek LAT,LON] [--zon DEGREES] [--dagduur MINUTES]\n"
 					"                 [--zand glijden|stempel (the page's)] [--hoek DEGREES (30)]\n"
 					"                 [--font FILE.psf] [--state FILE] [--stats SECONDS]\n"
 					"                 [--gpu ja|nee] [--gpu-test FILE.ppm]\n"

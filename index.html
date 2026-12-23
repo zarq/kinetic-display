@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kinetische zandtafel</title>
-<meta name="claude:search" content="Simulatie van een kinetische zandtafel: een stalen kogel trekt groeven door een bak zand, dat opzij gaat en afglijdt tot zijn storthoek, en tekent een eindeloze reeks rozetten, lussen, sterren, facetten, wervels, vlechten en ijskristallen die elkaar overschrijven. Je regelt de snelheid, kiest een ronde of schermvullende bak, de breedte van het spoor, de soort patroon en de lichtkleur en ziet de parameters van het huidige patroon plus het geheugen dat het algoritme nodig heeft. Donkere pagina met de tafel als middelpunt, vergelijkbaar met een Sisyphus-tafel of een spirograaf in zand.">
+<meta name="claude:search" content="Simulatie van een kinetische zandtafel: een stalen kogel trekt groeven door een bak zand, dat opzij gaat en afglijdt tot zijn storthoek, en tekent een eindeloze reeks rozetten, lussen, sterren, facetten, wervels, vlechten en ijskristallen die elkaar overschrijven. Je regelt de snelheid, kiest een ronde of schermvullende bak, de breedte van het spoor, de soort patroon en de lichtkleur, die ook de stand van de zon kan volgen, en ziet de parameters van het huidige patroon plus het geheugen dat het algoritme nodig heeft. Donkere pagina met de tafel als middelpunt, vergelijkbaar met een Sisyphus-tafel of een spirograaf in zand.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -163,8 +163,10 @@ button.primary:hover { filter: brightness(1.08); }
 }
 .lights.plain label { padding: 7px 13px; }
 .field .hint { color: var(--muted); font-size: 12.5px; }
+.field button.small { padding: 2px 10px; font-size: 12.5px; }
+#sunNote { margin: 0; font-variant-numeric: tabular-nums; }
 .lights input { position: absolute; opacity: 0; pointer-events: none; }
-.lights .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--c); }
+.lights .dot { width: 14px; height: 14px; border-radius: 50%; background: var(--c); box-shadow: 0 0 8px var(--cs, var(--c)); }
 .lights label:has(input:checked) { border-color: var(--brass); }
 .lights label:has(input:focus-visible) { outline: 2px solid var(--glow); outline-offset: 2px; }
 .note { margin: 10px 0 0; color: var(--muted); font-size: 13.5px; }
@@ -174,7 +176,7 @@ button.primary:hover { filter: brightness(1.08); }
 <main>
   <div class="stage">
     <div class="table" id="table">
-      <div class="well">
+      <div class="well" id="well">
         <canvas id="sand" width="1024" height="768" role="img" aria-label="Het scherm van het fotolijstje: bovenaanzicht van het zand met het patroon dat de kogel trekt"></canvas>
         <div class="ball" id="ball"></div>
       </div>
@@ -253,7 +255,16 @@ button.primary:hover { filter: brightness(1.08); }
           <label style="--c:#ffd9a0"><input type="radio" name="light" id="light-warm" value="warm" checked><span class="dot"></span>Warm</label>
           <label style="--c:#b9d4ff"><input type="radio" name="light" id="light-moon" value="moon"><span class="dot"></span>Maanlicht</label>
           <label style="--c:#ff9a3d"><input type="radio" name="light" id="light-amber" value="amber"><span class="dot"></span>Amber</label>
+          <label style="--c:linear-gradient(135deg, #fff6e8 45%, #c2541a 55%); --cs:#f0b070"><input type="radio" name="light" id="light-zon" value="zon"><span class="dot"></span>Zon</label>
         </div>
+      </div>
+      <div class="field" id="sunField">
+        <div class="row">
+          <label for="sunTime">Tijd van de dag</label>
+          <button type="button" class="small" id="sunNow">nu</button>
+        </div>
+        <input type="range" id="sunTime" min="0" max="1439" step="1" value="720">
+        <p class="note" id="sunNote"></p>
       </div>
     </section>
 
@@ -600,18 +611,83 @@ const LIGHTS = {
   moon:  { stops: [[22, 29, 40], [150, 168, 188], [240, 247, 255]], glow: "#b9d4ff" },
   amber: { stops: [[40, 18, 6],  [206, 134, 52],  [255, 232, 170]], glow: "#ff9a3d" },
 };
+// Licht "zon": het licht volgt de zon, hier boven De Bilt, midden in het land (op het lijstje
+// kies je de plek met --plek). De achtergrondverlichting van het lijstje gaat mee, van
+// BL_NIGHT 's nachts tot vol overdag, langs dezelfde curve in gelijke verhoudingen; hier doet
+// een filter over het scherm dat na. Van nacht, de zon SUN_NIGHT graden onder de horizon, tot dag,
+// SUN_DAY erboven, gaat het van zwak roodoranje naar helder wit, langs een halve cosinus: de
+// kleurtemperatuur in mired (een miljoen gedeeld door de kelvins, waar gelijke stappen er
+// gelijk uitzien), de sterkte in lineair licht. SAND is het zand onder wit licht; de kleur
+// van het licht die van een zwart lichaam (de benadering van Tanner Helland), ten opzichte
+// van die bij K_DAY, zodat de dag SAND laat zien zoals het is. Dezelfde sommen als de C-versie.
+const SUN_LAT = 52.10, SUN_LON = 5.18, SUN_NIGHT = -8, SUN_DAY = 12;
+const K_NIGHT = 1800, I_NIGHT = 0.25, K_DAY = 6500, BL_NIGHT = 0.05;
+const SAND = [[44, 39, 34], [208, 194, 168], [255, 251, 242]];
+let sunMinutes = null;   // de schuif: een tijd van vandaag in minuten na middernacht; null is nu
+let sunH = 0, sunK = K_DAY, sunBl = 1;
+
+function sunClock() {    // seconden sinds 1970 (UTC)
+  if (sunMinutes === null) return Date.now() / 1000;
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return d.getTime() / 1000 + sunMinutes * 60;
+}
+function sunHeight(t) {  // graden boven de horizon (de korte sommen van de USNO, op een tiende graad)
+  const rad = Math.PI / 180, d = t / 86400 - 10957.5;   // dagen sinds 2000-01-01 12:00 UTC
+  const g = ((357.529 + 0.98560028 * d) % 360) * rad, q = (280.459 + 0.98564736 * d) % 360;
+  const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad;
+  const e = (23.439 - 0.00000036 * d) * rad;
+  const ra = Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)), dec = Math.asin(Math.sin(e) * Math.sin(L));
+  const gmst = (18.697374558 + 24.06570982441908 * d) % 24;
+  const ha = (gmst * 15 + SUN_LON) * rad - ra, lat = SUN_LAT * rad;
+  return Math.asin(Math.sin(lat) * Math.sin(dec) + Math.cos(lat) * Math.cos(dec) * Math.cos(ha)) / rad;
+}
+const toLin = (c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+const toSrgb = (c) => c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
+function kelvinLin(k) {  // een zwart lichaam van k kelvin, lineair, 0 tot 1 per kanaal
+  const t = k / 100;
+  return [
+    t <= 66 ? 255 : 329.698727446 * (t - 60) ** -0.1332047592,
+    t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * (t - 60) ** -0.0755148492,
+    t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307,
+  ].map((v) => toLin(Math.min(255, Math.max(0, v)) / 255));
+}
+function sunLight(h) {   // het licht bij zonnestand h: zijn drie kleuren, en f per kanaal (zie ballLight)
+  const x = Math.min(1, Math.max(0, (h - SUN_NIGHT) / (SUN_DAY - SUN_NIGHT)));
+  const s = (1 - Math.cos(Math.PI * x)) / 2;
+  const mired = 1e6 / K_NIGHT + (1e6 / K_DAY - 1e6 / K_NIGHT) * s;
+  const strength = I_NIGHT + (1 - I_NIGHT) * s;
+  sunK = 1e6 / mired;
+  sunBl = BL_NIGHT ** (1 - s);
+  const c = kelvinLin(sunK), day = kelvinLin(K_DAY), f = c.map((v, ch) => v / day[ch] * strength);
+  const stops = SAND.map((col) => col.map((v, ch) => 255 * toSrgb(Math.min(1, toLin(v / 255) * f[ch]))));
+  return { stops, f };
+}
+
 function setLight(name) {
-  const L = LIGHTS[name] || LIGHTS.warm;
+  let stops, f = null, glow;
+  if (name === "zon") {
+    sunH = sunHeight(sunClock());
+    ({ stops, f } = sunLight(sunH));
+    glow = "rgb(" + stops[2].map(Math.round).join(" ") + ")";
+  } else {
+    const L = LIGHTS[name] || LIGHTS.warm;
+    stops = L.stops; glow = L.glow;
+  }
+  let same = true;
   for (let s = 0; s < 256; s++) {
-    const a = s < 128 ? L.stops[0] : L.stops[1];
-    const b = s < 128 ? L.stops[1] : L.stops[2];
+    const a = s < 128 ? stops[0] : stops[1];
+    const b = s < 128 ? stops[1] : stops[2];
     const t = s < 128 ? s / 128 : (s - 128) / 127;
     const r = a[0] + (b[0] - a[0]) * t, g = a[1] + (b[1] - a[1]) * t, bl = a[2] + (b[2] - a[2]) * t;
-    PAL[s] = (255 << 24) | (bl << 16) | (g << 8) | r;
+    const p = (255 << 24) | (bl << 16) | (g << 8) | r;
+    if (PAL[s] !== p) { PAL[s] = p; same = false; }
   }
-  ballLight(L);
-  document.documentElement.style.setProperty("--glow", L.glow);
-  dx0 = 0; dy0 = 0; dx1 = W - 1; dy1 = HT - 1;
+  ballLight(f ? SAND : stops, f);
+  document.documentElement.style.setProperty("--glow", glow);
+  // de achtergrondverlichting: f keer zoveel licht is op dit scherm brightness(f^(1/2,2))
+  $("well").style.filter = name === "zon" ? "brightness(" + (sunBl ** (1 / 2.2)).toFixed(3) + ")" : "";
+  if (!same) { dx0 = 0; dy0 = 0; dx1 = W - 1; dy1 = HT - 1; }
 }
 
 // Kleur = helling in de richting van het licht + een beetje hoogte + korrel.
@@ -721,13 +797,17 @@ function relight() {
 
 // De kogel is van staal: licht staalgrijs, iets naar de kleur van het licht (het hooglicht
 // meer), en naar zijn rand toe spiegelt hij het zand, zoals staal onder een scherende hoek:
-// tot 55 % bij de rand, met de vierde macht van de afstand tot het midden.
+// tot 55 % bij de rand, met de vierde macht van de afstand tot het midden. Onder de zon (f)
+// is hij zoals overdag en krijgt hij hetzelfde licht als het zand.
 const BALL_GREY = [252, 178, 105, 62], BALL_TINT = [0.5, 0.12, 0.12, 0.12], BALL_ENVK = 0.55;
-function ballLight(L) {
+function ballLight(stops, f) {
   const rgb = (c) => "rgb(" + c.map((v) => Math.round(v)).join(" ") + ")";
   const col = BALL_GREY.map((grey, k) => {
-    const c = L.stops[k === 0 ? 2 : 1], lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
-    return c.map((v) => Math.min(255, grey * (1 + BALL_TINT[k] * (v / lum - 1))));
+    const c = stops[k === 0 ? 2 : 1], lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    return c.map((v, ch) => {
+      const u = Math.min(255, grey * (1 + BALL_TINT[k] * (v / lum - 1)));
+      return f ? 255 * toSrgb(toLin(u / 255) * f[ch]) : u;
+    });
   });
   const e = PAL[112], env = [e & 255, (e >>> 8) & 255, (e >>> 16) & 255].join(" ");
   const rim = [0, 0.5, 0.7, 0.8, 0.9, 0.95, 1].map((t) => "rgb(" + env + " / " + (BALL_ENVK * t ** 4).toFixed(3) + ") " + t * 100 + "%");
@@ -1631,7 +1711,18 @@ function work(ms) {        // het werk van job, ten hoogste ms lang; true als he
   return true;
 }
 
-let last = 0, budget = 0, statusAt = 0;
+let last = 0, budget = 0, statusAt = 0, sunAt = 0;
+function showSun() {
+  $("sunField").hidden = light !== "zon";
+  const now = new Date(sunClock() * 1000), hm = now.getHours() * 60 + now.getMinutes();
+  if (sunMinutes === null) $("sunTime").value = hm;
+  $("sunNow").disabled = sunMinutes === null;
+  const h = Math.round(sunH);
+  $("sunNote").textContent = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0")
+    + " · zon " + Math.abs(h) + "° " + (h < 0 ? "onder" : "boven") + " de horizon · " + nf(Math.round(sunK / 10) * 10, 0) + " K"
+    + " · achtergrondlicht " + Math.round(sunBl * 100) + " %"
+    + (sunMinutes === null ? "" : " (vandaag)");
+}
 function frame(t) {
   const dt = Math.min(0.1, (t - last) / 1000 || 0);
   last = t;
@@ -1651,6 +1742,7 @@ function frame(t) {
     if (t - statusAt > 120) { statusAt = t; showStatus(); }
     else placeBall();
   }
+  if (light === "zon" && t - sunAt > 30000) { sunAt = t; setLight("zon"); showSun(); }
   requestAnimationFrame(frame);
 }
 
@@ -1666,7 +1758,7 @@ function start(saved) {
   rng = seed0;
   for (let i = 0; i < 8; i++) rnd();
   speed = saved.speed || speedFromSlider(Number($("speed").value));
-  light = LIGHTS[saved.light] ? saved.light : "warm";
+  light = LIGHTS[saved.light] || saved.light === "zon" ? saved.light : "zon";
   kind = KINDS.includes(saved.kind) || FORMS.indexOf(saved.kind) > 0 ? saved.kind : "gemengd";
   if (KINDS.includes(kind)) $("kind-" + kind).checked = true;
   if (saved.size >= 0.7 && saved.size <= 2) size = saved.size;
@@ -1680,6 +1772,7 @@ function start(saved) {
 
   $("bak-" + (saved.bak === "vol" ? "vol" : "rond")).checked = true;
   setLight(light);
+  showSun();
   freshTable(saved.bak);
   showSpeed();
 
@@ -1688,8 +1781,10 @@ function start(saved) {
   $("play").addEventListener("click", () => setPaused(!paused));
   $("finish").addEventListener("click", () => { if (!job) job = { scene: sceneNo, rake: false, guard: 3e6 }; });
   for (const el of document.querySelectorAll('input[name="light"]')) {
-    el.addEventListener("change", () => { light = el.value; setLight(light); });
+    el.addEventListener("change", () => { light = el.value; setLight(light); showSun(); });
   }
+  $("sunTime").addEventListener("input", (ev) => { sunMinutes = Number(ev.target.value); setLight("zon"); showSun(); });
+  $("sunNow").addEventListener("click", () => { sunMinutes = null; setLight("zon"); showSun(); });
   for (const el of document.querySelectorAll('input[name="bak"]')) {
     el.addEventListener("change", () => { freshTable(el.value); });
   }
