@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kinetische zandtafel</title>
-<meta name="claude:search" content="Simulatie van een kinetische zandtafel: een stalen kogel trekt groeven door een bak zand en tekent een eindeloze reeks rozetten, lussen, sterren, facetten, wervels, vlechten en ijskristallen die elkaar overschrijven. Je regelt de snelheid, kiest een ronde of schermvullende bak, de breedte van het spoor, de soort patroon en de lichtkleur en ziet de parameters van het huidige patroon plus het geheugen dat het algoritme nodig heeft. Donkere pagina met de tafel als middelpunt, vergelijkbaar met een Sisyphus-tafel of een spirograaf in zand.">
+<meta name="claude:search" content="Simulatie van een kinetische zandtafel: een stalen kogel trekt groeven door een bak zand, dat opzij gaat en afglijdt tot zijn storthoek, en tekent een eindeloze reeks rozetten, lussen, sterren, facetten, wervels, vlechten en ijskristallen die elkaar overschrijven. Je regelt de snelheid, kiest een ronde of schermvullende bak, de breedte van het spoor, de soort patroon en de lichtkleur en ziet de parameters van het huidige patroon plus het geheugen dat het algoritme nodig heeft. Donkere pagina met de tafel als middelpunt, vergelijkbaar met een Sisyphus-tafel of een spirograaf in zand.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -75,7 +75,8 @@ main {
   aspect-ratio: 1;
   border-radius: 50%;
   transform: translate(-50%, -50%);
-  background: radial-gradient(circle at 34% 30%, #ffffff 0%, #c9ced6 22%, #6d737d 62%, #2b2f36 100%);
+  /* staal; setLight() geeft hem de kleur van het licht en het zand in zijn rand */
+  background: radial-gradient(circle at 34% 30%, #fffcf4 0%, #b3b1ac 10%, #6a6865 50%, #3e3d3b 100%);
   box-shadow: 1.5px 2.5px 3px rgba(0, 0, 0, .55);
   pointer-events: none;
 }
@@ -215,6 +216,16 @@ button.primary:hover { filter: brightness(1.08); }
       </div>
       <div class="field">
         <div class="row">
+          <span class="legend" id="zandLegend">Zand</span>
+          <span class="hint">begint opnieuw</span>
+        </div>
+        <div class="lights plain" role="radiogroup" aria-labelledby="zandLegend">
+          <label><input type="radio" name="zand" id="zand-glijden" value="glijden" checked>Glijdt af</label>
+          <label><input type="radio" name="zand" id="zand-stempel" value="stempel">Stempel (oud)</label>
+        </div>
+      </div>
+      <div class="field">
+        <div class="row">
           <span class="legend" id="kindLegend">Soort patroon</span>
           <span class="hint">vanaf het volgende patroon</span>
         </div>
@@ -253,14 +264,8 @@ button.primary:hover { filter: brightness(1.08); }
 
     <section aria-label="Wat het algoritme kost">
       <h2>Wat het kost</h2>
-      <dl>
-        <dt>Zandkaart</dt><dd id="fMap"></dd>
-        <dt>Hoe vers een groef is</dt><dd>3 MB</dd>
-        <dt>Toestand generator</dt><dd id="fState"></dd>
-        <dt>Werk per stap</dt><dd id="fWork"></dd>
-        <dt>Herhaling na</dt><dd id="fPeriod"></dd>
-      </dl>
-      <p class="note">Het beeld is 1024 × 768 pixels, zoals het scherm van het lijstje. De zandkaart is één byte hoogte per pixel. Per stap verandert alleen het vierkantje rond de kogel.</p>
+      <dl id="cost"></dl>
+      <p class="note" id="costNote"></p>
     </section>
   </aside>
 </main>
@@ -271,7 +276,8 @@ button.primary:hover { filter: brightness(1.08); }
    Kinetische zandtafel
    Drie losse delen, zo geschreven dat ze één op één naar C over kunnen:
      1. generator : levert het pad van de kogel (een handvol getallen)
-     2. zand      : hoogtekaart van 1 byte per pixel, de kogel stempelt erin
+     2. zand      : hoogtekaart; de kogel drukt zich erin en het zand glijdt af (2b),
+                    of, het oude model, hij stempelt in 1 byte per pixel
      3. licht     : zet hoogte om in kleur, alleen voor het gewijzigde vlak
    ===================================================================== */
 
@@ -316,6 +322,7 @@ function sandInit() {
       RIDGE[q] = Math.round(H0 + RIDGE_HEIGHT * t * t);
     }
   }
+  glijdenInit();
 }
 
 // Gewijzigd vlak sinds de laatste keer belichten.
@@ -335,6 +342,7 @@ function ride(dist) { way += dist; if (way >= 4294967296) way -= 4294967296; }
 // Binnen de groef: graven (min). Ernaast en ervoor: zand opduwen (max).
 // Achter de kogel wordt niets opgeduwd, anders vult hij zijn eigen groef.
 function stamp(x, y, ux, uy) {
+  if (zand === "glijden") { push(x, y, ux, uy); return; }
   const cx = Math.round(x), cy = Math.round(y);
   const x0 = cx - S, x1 = cx + S, y0 = cy - S, y1 = cy + S;
   const here = Math.floor(way), fresh = FRESH * size;
@@ -365,6 +373,178 @@ function stamp(x, y, ux, uy) {
   if (y0 < dy0) dy0 = y0;
   if (x1 > dx1) dx1 = x1;
   if (y1 > dy1) dy1 = y1;
+}
+
+// ---------- 2b. zand dat glijdt ----------
+// Het stempel hierboven graaft onder de kogel tot een vast profiel, zet ernaast een vaste
+// kam neer, en wat het weggraaft is weg. Hier drukt de kogel zijn eigen ronde onderkant in
+// het zand, en het zand dat hij wegneemt komt voor hem en naast hem terecht: er gaat niets
+// verloren. Wat daarna steiler staat dan zand kan staan, glijdt af tot het dat wel kan, en
+// van de kammen kruipt wat zand af, zodat ze rond worden. Kruist de kogel een oudere groef,
+// dan schuift hij de kammen daarvan opzij en valt er zand in.
+// Hoogtes in pixels als float, 0 is glad zand. De storthoek: droog zand blijft liggen tot
+// zo'n 33-35° en begint een paar graden steiler te glijden; op het lijstje bleek 30° het
+// mooist (35° en 45° gaven te hoge, steile kammen, 25° iets te vlakke).
+// Alles rekent in float, net als de C-versie (Math.fround na elke bewerking), zodat het
+// lijstje bit voor bit dezelfde hoogtekaart maakt.
+let zand = "glijden";      // of "stempel", het model hierboven
+let hoek = 30;             // de storthoek in graden; glijden begint 4° steiler
+const fr = Math.fround;
+const F04 = fr(0.4), F06 = fr(0.6), CREEP = fr(0.5), VCREEP = fr(0.15), CPASS = 2;
+const Hf = new Float32Array(W * HT);
+const DQ = 4, D_N = 2 * 40 * 40 * DQ;  // tabellen op kwadratische afstand, in kwart pixels kwadraat
+const UNDER = new Float32Array(D_N);   // de onderkant van de kogel ten opzichte van het zand
+const RINGW = new Float32Array(D_N);   // hoeveel van het weggedrukte zand daar heen gaat
+const INVD = new Float32Array(D_N);    // 1 / afstand
+const wbuf = new Float32Array(81 * 81);
+let BALL_R, TOUCH, T_REST, T_SLIDE, PB, d_n, pushes = 0;
+function glijdenInit() {
+  BALL_R = 6.4 * size;
+  TOUCH = 0.42 * PITCH_PX;             // de afdruk iets smaller dan de windingen uiteen liggen
+  const depthBall = BALL_R - Math.sqrt(BALL_R * BALL_R - TOUCH * TOUCH);
+  T_REST = fr(Math.tan(hoek * Math.PI / 180));
+  T_SLIDE = fr(Math.tan((hoek + 4) * Math.PI / 180));
+  // de ring waar het zand heen gaat: net buiten de afdruk, 1,4 pixel breed (bij maat 1)
+  const rc = TOUCH + 0.8 * size, rw = 1.4 * size, top = BALL_R - depthBall;
+  const low = Math.max(top - 4 * size, 0);
+  const dig = Math.sqrt(BALL_R * BALL_R - low * low);
+  PB = Math.min(39, Math.ceil(Math.max(dig, rc + 2.5 * rw)));
+  d_n = Math.min((PB + 1) * (PB + 1) * 2 * DQ, D_N);
+  for (let q = 0; q < d_n; q++) {
+    const d2 = (q + 0.5) / DQ, d = Math.sqrt(d2), e = (d - rc) / rw;
+    UNDER[q] = d2 < BALL_R * BALL_R ? top - Math.sqrt(BALL_R * BALL_R - d2) : 1e30;
+    RINGW[q] = Math.exp(-e * e);
+    INVD[q] = 1 / d;
+  }
+}
+const inside = (x, y) => x >= spanL[y] && x <= spanR[y];
+
+// Zand glijdt: tussen twee buren (ook schuin) gaat een stap steiler dan T_SLIDE omlaag tot
+// hij T_REST is. Elke pixel doet de vier buren na zich (rechts en de drie eronder).
+function slidePair(i, j, lim, rest) {
+  const d = fr(Hf[i] - Hf[j]);
+  let m;
+  if (d > lim) m = fr(F04 * fr(d - rest));
+  else if (d < -lim) m = fr(F04 * fr(d + rest));
+  else return;
+  Hf[i] -= m;
+  Hf[j] += m;
+}
+function slide(x0, y0, x1, y1) {
+  x0 = Math.max(x0, 1); y0 = Math.max(y0, 1); x1 = Math.min(x1, W - 2); y1 = Math.min(y1, HT - 2);
+  const ts = T_SLIDE, tr = T_REST, tsd = fr(ts * fr(Math.SQRT2)), trd = fr(tr * fr(Math.SQRT2));
+  for (let y = y0; y <= y1; y++) {
+    const a = Math.max(x0, spanL[y]), e = Math.min(x1, spanR[y]);
+    const ia = Math.max(a, spanL[y + 1] + 1), ie = Math.min(e, spanR[y] - 1, spanR[y + 1] - 1);
+    const row = y * W;
+    for (let x = a; x <= e; x++) {
+      if (x === ia && ia <= ie) {        // waar alle vier zand zijn: zonder controles
+        for (; x <= ie; x++) {
+          const p = row + x;
+          slidePair(p, p + 1, ts, tr);
+          slidePair(p, p + W - 1, tsd, trd);
+          slidePair(p, p + W, ts, tr);
+          slidePair(p, p + W + 1, tsd, trd);
+        }
+        if (x > e) break;
+      }
+      const p = row + x;
+      if (inside(x + 1, y)) slidePair(p, p + 1, ts, tr);
+      if (inside(x - 1, y + 1)) slidePair(p, p + W - 1, tsd, trd);
+      if (inside(x, y + 1)) slidePair(p, p + W, ts, tr);
+      if (inside(x + 1, y + 1)) slidePair(p, p + W + 1, tsd, trd);
+    }
+  }
+}
+
+// Zand kruipt van de kammen: staat een pixel boven het gemiddelde van zijn vier buren, dan
+// gaat een deel daarvan naar hen; ligt hij eronder (een holte), dan komt er een kleiner
+// deel van hen. Een rechte helling blijft zoals hij is.
+function creepEdge(x, y) {
+  const i = y * W + x;
+  const l = inside(x - 1, y) ? 1 : 0, r = inside(x + 1, y) ? 1 : 0, u = inside(x, y - 1) ? 1 : 0, d = inside(x, y + 1) ? 1 : 0;
+  const n = l + r + u + d;
+  if (!n) return;
+  const sum = fr(fr(fr((l ? Hf[i - 1] : 0) + (r ? Hf[i + 1] : 0)) + (u ? Hf[i - W] : 0)) + (d ? Hf[i + W] : 0));
+  const c = fr(Hf[i] - fr(sum / n));
+  const m = fr(fr((c > 0 ? CREEP : VCREEP) / n) * c);
+  Hf[i] -= fr(m * n);
+  if (l) Hf[i - 1] += m;
+  if (r) Hf[i + 1] += m;
+  if (u) Hf[i - W] += m;
+  if (d) Hf[i + W] += m;
+}
+function creep(x0, y0, x1, y1) {
+  x0 = Math.max(x0, 1); y0 = Math.max(y0, 1); x1 = Math.min(x1, W - 2); y1 = Math.min(y1, HT - 2);
+  const kc = fr(CREEP / 4), kv = fr(VCREEP / 4);
+  for (let y = y0; y <= y1; y++) {
+    const a = Math.max(x0, spanL[y]), e = Math.min(x1, spanR[y]);
+    const ia = Math.max(a, spanL[y] + 1, spanL[y - 1], spanL[y + 1]);
+    const ie = Math.min(e, spanR[y] - 1, spanR[y - 1], spanR[y + 1]);
+    const row = y * W;
+    for (let x = a; x <= e; x++) {
+      if (x === ia && ia <= ie) {
+        for (; x <= ie; x++) {
+          const p = row + x;
+          const c = fr(Hf[p] - fr(0.25 * fr(fr(fr(Hf[p - 1] + Hf[p + 1]) + Hf[p - W]) + Hf[p + W])));
+          const m = fr((c > 0 ? kc : kv) * c);
+          Hf[p] -= fr(4 * m);
+          Hf[p - 1] += m;
+          Hf[p + 1] += m;
+          Hf[p - W] += m;
+          Hf[p + W] += m;
+        }
+        if (x > e) break;
+      }
+      creepEdge(x, y);
+    }
+  }
+}
+
+// De kogel op (x, y), onderweg in richting (ux, uy): graven, het zand opzij leggen, laten glijden.
+function push(x, y, ux, uy) {
+  const cx = Math.round(x), cy = Math.round(y);
+  const x0 = Math.max(cx - PB, 1), x1 = Math.min(cx + PB, W - 2), y0 = Math.max(cy - PB, 1), y1 = Math.min(cy + PB, HT - 2);
+  const fx = fr(x), fy = fr(y), fux = fr(ux), fuy = fr(uy);
+  let taken = 0, wsum = 0;
+  const side = 2 * PB + 1;
+  for (let py = y0; py <= y1; py++) {
+    const dy = fr(py - fy), dy2 = fr(dy * dy);
+    const a = Math.max(x0, spanL[py]), e = Math.min(x1, spanR[py]);
+    const w = (py - y0) * side - x0, row = py * W;
+    for (let px = a; px <= e; px++) {
+      const dx = fr(px - fx);
+      const q = fr(fr(dx * dx) + dy2) * DQ | 0;
+      wbuf[w + px] = 0;
+      if (q >= d_n) continue;
+      const i = row + px, under = UNDER[q];   // de onderkant van de kogel
+      if (Hf[i] > under) {
+        taken = fr(taken + fr(Hf[i] - under));
+        Hf[i] = under;
+      }
+      const f = fr(fr(fr(fr(dx * fux) + fr(dy * fuy)) * INVD[q]) + F06);   // ervoor en ernaast, niet erachter
+      if (f > 0) {
+        const wt = fr(RINGW[q] * f);
+        wbuf[w + px] = wt;
+        wsum = fr(wsum + wt);
+      }
+    }
+  }
+  if (taken > 0 && wsum > 0) {
+    const per = fr(taken / wsum);
+    for (let py = y0; py <= y1; py++) {
+      const a = Math.max(x0, spanL[py]), e = Math.min(x1, spanR[py]);
+      for (let px = a; px <= e; px++) Hf[py * W + px] += fr(per * wbuf[(py - y0) * side + (px - x0)]);
+    }
+  }
+  if (++pushes % 2 === 0) {            // de kogel schuift zo'n pixel per stap: het volgende venster overlapt
+    slide(x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+    for (let p = 0; p < CPASS; p++) creep(x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+  }
+  if (x0 - 5 < dx0) dx0 = x0 - 5;      // zo ver reikt het glijden, en de normalen
+  if (y0 - 5 < dy0) dy0 = y0 - 5;
+  if (x1 + 5 > dx1) dx1 = x1 + 5;
+  if (y1 + 5 > dy1) dy1 = y1 + 5;
 }
 
 // ---------- 3. licht ----------
@@ -398,7 +578,7 @@ function setBak(name) {
   } else {
     HX = CX - R_OUT - 3;
     HY = CY - R_OUT - 3;
-    RP = Math.hypot(HX, HY);
+    RP = Math.sqrt(HX * HX + HY * HY);   // geen hypot: zie step()
     RT = RP;
     for (let y = 0; y < HT; y++) {
       const inside = y >= 1 && y <= HT - 2;
@@ -407,6 +587,7 @@ function setBak(name) {
   }
   PITCH_B = PITCH_PX / RP;
   H.fill(H0);
+  Hf.fill(0); pushes = 0;
   dug.fill(0); way = 1000.4;          // er is nog niets vers
   ctx.putImageData(img, 0, 0);
   theta = 0; b = 0; bx = CX; by = CY; ux = 1; uy = 0; sceneNo = 0;
@@ -428,6 +609,7 @@ function setLight(name) {
     const r = a[0] + (b[0] - a[0]) * t, g = a[1] + (b[1] - a[1]) * t, bl = a[2] + (b[2] - a[2]) * t;
     PAL[s] = (255 << 24) | (bl << 16) | (g << 8) | r;
   }
+  ballLight(L);
   document.documentElement.style.setProperty("--glow", L.glow);
   dx0 = 0; dy0 = 0; dx1 = W - 1; dy1 = HT - 1;
 }
@@ -435,8 +617,7 @@ function setLight(name) {
 // Kleur = helling in de richting van het licht + een beetje hoogte + korrel.
 // Het licht komt van linksboven, met een aandeel vanaf de rand (de led-ring).
 const LIGHT_X = -0.55, LIGHT_Y = -0.70, EDGE = 0.55, SLOPE = 1.15, LIFT = 0.55;
-function relight() {
-  if (dx1 < dx0) return;
+function relightStempel() {
   const lift = LIFT / size;          // een grotere groef is ook dieper: onderin dezelfde tint
   const x0 = Math.max(1, dx0 - 1), x1 = Math.min(W - 2, dx1 + 1);
   const y0 = Math.max(1, dy0 - 1), y1 = Math.min(HT - 2, dy1 + 1);
@@ -453,7 +634,106 @@ function relight() {
     }
   }
   ctx.putImageData(img, 0, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+}
+
+// ---------- 3b. licht voor het zand dat glijdt ----------
+// Per pixel de helling (een Sobel van 3 x 3 over de hoogtes) en hoe hol het zand ligt (onder
+// het gemiddelde van zijn ring op 2 pixels), met daarop een korrel uit GR: een tegel van
+// 512 x 512 die naadloos herhaalt. Zacht licht van linksboven met het aandeel van de ledring,
+// iets donkerder in de holtes, en hier en daar een korrel die zacht oplicht op een helling
+// die naar het licht kijkt. Dezelfde sommen als shade_px() in de C-versie, die ze op het
+// lijstje door de GPU laat doen.
+const GR = new Uint32Array(512 * 512);  // R G: de helling van de korrel, B: zijn kleur, A: hoeveel hij oplicht
+const SL_ENC = 64, CAV_ENC = 48;        // helling en holte zoals de C-versie ze als bytes doorgeeft
+const LZ = 0.9, WRAP = 0.6, CONTRAST = 0.75, GRAIN_N = 0.07, ALBEDO = 0.05, CAVK = 0.10;
+const GLINT = 0.14, GLINT_AT = 0.6;     // oplichten vanaf lam 0,6, tot 0,14 lichter bij lam 1
+const byte = (v) => v < 0 ? 0 : v > 255 ? 255 : v;
+function grainInit() {
+  let st = 0x2545f491;
+  const xs = () => { st ^= st << 13; st >>>= 0; st ^= st >>> 17; st ^= st << 5; st >>>= 0; return st; };
+  const rint = (v) => { const r = Math.round(v); return r - v === 0.5 && (r & 1) ? r - 1 : r; };   // als lrintf
+  const n0 = new Uint32Array(512 * 512), g1 = new Float32Array(512 * 512);
+  for (let i = 0; i < 512 * 512; i++) n0[i] = xs() >>> 8;   // in hele 2^-24, en zo ook opgeteld
+  for (let y = 0; y < 512; y++)          // ruis van zo'n twee pixels
+    for (let x = 0; x < 512; x++) {
+      let a = 0;
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) a += n0[((y + dy) & 511) * 512 + ((x + dx) & 511)];
+      g1[y * 512 + x] = a / (9 * 16777216);
+    }
+  for (let y = 0; y < 512; y++)          // de hellingen daarvan, en een kleur per korrel
+    for (let x = 0; x < 512; x++) {
+      const sx = fr(fr(g1[y * 512 + ((x + 1) & 511)] - g1[y * 512 + ((x - 1) & 511)]) * 6);
+      const sy = fr(fr(g1[((y + 1) & 511) * 512 + x] - g1[((y - 1) & 511) * 512 + x]) * 6);
+      const r = byte(rint(fr(128 + fr(sx * 127)))), g = byte(rint(fr(128 + fr(sy * 127)))), b = xs() >>> 24;
+      GR[y * 512 + x] = r | g << 8 | b << 16;
+    }
+  const spot = [40, 96, 40, 96, 255, 96, 40, 96, 40];   // drie op de duizend pixels, zacht naar de rand
+  for (let y = 0; y < 512; y++)
+    for (let x = 0; x < 512; x++) {
+      if ((xs() >>> 8) >= 0.003 * 16777216) continue;
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const j = ((y + dy) & 511) * 512 + ((x + dx) & 511), a = spot[(dy + 1) * 3 + dx + 1];
+          if (a > GR[j] >>> 24) GR[j] = ((GR[j] & 0xffffff) | a << 24) >>> 0;
+        }
+    }
+}
+
+function shadeAt(x, y, i) {
+  const h = Hf;
+  const gx = ((h[i - W + 1] + 2 * h[i + 1] + h[i + W + 1]) - (h[i - W - 1] + 2 * h[i - 1] + h[i + W - 1])) / 8;
+  const gy = ((h[i + W - 1] + 2 * h[i + W] + h[i + W + 1]) - (h[i - W - 1] + 2 * h[i - W] + h[i - W + 1])) / 8;
+  const ring = (h[i - 2] + h[i + 2] + h[i - 2 * W] + h[i + 2 * W]
+    + h[i - 2 * W - 2] + h[i - 2 * W + 2] + h[i + 2 * W - 2] + h[i + 2 * W + 2]) / 8;
+  const g = GR[(y & 511) * 512 + (x & 511)];
+  const sx = (byte(Math.round(128 + gx * SL_ENC)) - 128) / SL_ENC + ((g & 255) - 128) / 128 * GRAIN_N;
+  const sy = (byte(Math.round(128 + gy * SL_ENC)) - 128) / SL_ENC + (((g >>> 8) & 255) - 128) / 128 * GRAIN_N;
+  const cav = (byte(Math.round(128 + (h[i] - ring) * CAV_ENC)) - 128) / CAV_ENC;
+  let lx = LIGHT_X + EDGE * (x - CX) / RT, ly = LIGHT_Y + EDGE * (y - CY) / RT;
+  const ll = 1 / Math.sqrt(lx * lx + ly * ly + LZ * LZ), lz = LZ * ll;
+  lx *= ll; ly *= ll;
+  const lam = (lz - sx * lx - sy * ly) / Math.sqrt(sx * sx + sy * sy + 1);
+  const diff = Math.max(0, (lam + WRAP) / (1 + WRAP)), level = (lz + WRAP) / (1 + WRAP);
+  const ao = Math.min(1.1, Math.max(0.7, 1 + CAVK * cav));
+  const alb = 1 + ALBEDO * (((g >>> 16) & 255) - 128) / 128;
+  const glint = lam > GLINT_AT ? (g >>> 24) / 255 * (lam - GLINT_AT) * (GLINT / (1 - GLINT_AT)) : 0;
+  const k = (0.5 + (diff / level * ao * alb - 1) * CONTRAST + glint) * 255 | 0;
+  return PAL[k < 0 ? 0 : k > 255 ? 255 : k];
+}
+
+function relightGlijden() {
+  const x0 = Math.max(2, dx0), x1 = Math.min(W - 3, dx1), y0 = Math.max(2, dy0), y1 = Math.min(HT - 3, dy1);
+  if (x1 < x0 || y1 < y0) return;
+  for (let y = y0; y <= y1; y++) {
+    const a = Math.max(x0, spanL[y]), e = Math.min(x1, spanR[y]);
+    for (let x = a, i = y * W + a; x <= e; x++, i++) px32[i] = shadeAt(x, y, i);
+  }
+  ctx.putImageData(img, 0, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+}
+
+function relight() {
+  if (dx1 < dx0) return;
+  if (zand === "glijden") relightGlijden();
+  else relightStempel();
   dx0 = W; dy0 = HT; dx1 = -1; dy1 = -1;
+}
+
+// De kogel is van staal: licht staalgrijs, iets naar de kleur van het licht (het hooglicht
+// meer), en naar zijn rand toe spiegelt hij het zand, zoals staal onder een scherende hoek:
+// tot 55 % bij de rand, met de vierde macht van de afstand tot het midden.
+const BALL_GREY = [252, 178, 105, 62], BALL_TINT = [0.5, 0.12, 0.12, 0.12], BALL_ENVK = 0.55;
+function ballLight(L) {
+  const rgb = (c) => "rgb(" + c.map((v) => Math.round(v)).join(" ") + ")";
+  const col = BALL_GREY.map((grey, k) => {
+    const c = L.stops[k === 0 ? 2 : 1], lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    return c.map((v) => Math.min(255, grey * (1 + BALL_TINT[k] * (v / lum - 1))));
+  });
+  const e = PAL[112], env = [e & 255, (e >>> 8) & 255, (e >>> 16) & 255].join(" ");
+  const rim = [0, 0.5, 0.7, 0.8, 0.9, 0.95, 1].map((t) => "rgb(" + env + " / " + (BALL_ENVK * t ** 4).toFixed(3) + ") " + t * 100 + "%");
+  ballEl.style.background = "radial-gradient(circle closest-side, " + rim.join(", ") + "), "
+    + "radial-gradient(circle at 34% 30%, " + rgb(col[0]) + " 0%, " + rgb(col[1]) + " 10%, "
+    + rgb(col[2]) + " 50%, " + rgb(col[3]) + " 100%)";
 }
 
 // ---------- 1. generator ----------
@@ -623,7 +903,9 @@ function step() {
     b2 = b + sc.bdir * dbdth * ds;
     posAt(th2, b2);
     x2 = ox; y2 = oy;
-    dist = Math.hypot(x2 - bx, y2 - by);
+    // een wortel, geen hypot: V8 en libm ronden hypot net anders af, en het zand dat
+    // glijdt rekent in float, waar zo'n laatste bit op den duur een pixel verschil maakt
+    dist = Math.sqrt((x2 - bx) * (x2 - bx) + (y2 - by) * (y2 - by));
     if (dist <= 1.5 || ds < 2e-5) break;
     ds *= 0.5;
   }
@@ -1267,7 +1549,8 @@ function progress() {     // deel van het oppervlak dat dit patroon al heeft bes
 
 function showStatus() {
   const p = progress();
-  $("capLeft").textContent = "patroon " + sceneNo + " · " + nf(p * 100, 0) + "% getekend";
+  $("capLeft").textContent = job && job.rake ? "harken · " + nf(p * 100, 0) + "%"
+    : "patroon " + sceneNo + " · " + nf(p * 100, 0) + "% getekend";
   let right = "";
   if (p > 0.04 && p < 1 && speed > 0) {
     const left = travelled * (1 - p) / p / speed;
@@ -1297,32 +1580,77 @@ function finishScene() {
 
 function applySize() {
   sandInit();
-  $("fWork").textContent = (2 * S + 1) ** 2 + " pixels";
   ballEl.style.width = 1.25 * size + "%";
+  showCost();
+}
+
+function showCost() {
+  const rows = zand === "glijden" ? [
+    ["Zandkaart", nf(Math.round(W * HT * 4 / 1024), 0) + " kB (" + W + " × " + HT + " floats)"],
+    ["Toestand generator", "100 bytes, plus de baan"],
+    ["Werk per stap", (2 * PB + 1) ** 2 + " pixels, om de stap glijden over " + (2 * PB + 5) ** 2],
+    ["Herhaling na", "een paar miljoen patronen"],
+  ] : [
+    ["Zandkaart", nf(Math.round(W * HT / 1024), 0) + " kB (" + W + " × " + HT + ")"],
+    ["Hoe vers een groef is", "3 MB"],
+    ["Toestand generator", "100 bytes, plus de baan"],
+    ["Werk per stap", (2 * S + 1) ** 2 + " pixels"],
+    ["Herhaling na", "een paar miljoen patronen"],
+  ];
+  $("cost").innerHTML = rows.map(([k, v]) => "<dt>" + k + "</dt><dd>" + v + "</dd>").join("");
+  $("costNote").textContent = "Het beeld is 1024 × 768 pixels, zoals het scherm van het lijstje. "
+    + (zand === "glijden"
+      ? "De zandkaart is per pixel de hoogte als float. Per stap verandert alleen het vierkantje rond de kogel, en om de stap glijdt en kruipt daar het zand."
+      : "De zandkaart is één byte hoogte per pixel. Per stap verandert alleen het vierkantje rond de kogel.");
 }
 
 // Nieuwe bak met gladgestreken zand, en meteen één patroon erin zodat hij niet leeg opent.
+// Harken is een heel patroon in één keer, en dat duurt met zand dat glijdt een seconde
+// of meer (schermvullend vier). Daarom gaat het in stukken van 25 ms per beeld, net als
+// "Patroon afmaken", zodat de pagina bedienbaar blijft. Harken gebeurt uit het zicht: de
+// bak blijft leeg tot het patroon er ligt, zoals op het lijstje.
+let job = null;            // { scene, rake, guard }
 function freshTable(name) {
   setBak(name);
   newScene();
-  finishScene();
-  relight();
+  job = { scene: sceneNo, rake: true, guard: 3e6 };
+  ballEl.style.visibility = "hidden";
   showStatus();
+}
+function work(ms) {        // het werk van job, ten hoogste ms lang; true als het klaar is
+  const t0 = performance.now();
+  while (sceneNo === job.scene && job.guard > 0) {
+    for (let i = 0; i < 64 && sceneNo === job.scene && job.guard-- > 0; i++) step();
+    if (performance.now() - t0 > ms) return false;
+  }
+  if (job.rake) {
+    pushes = 0;            // na het harken staat de teller altijd op nul, zoals op het lijstje
+    ballEl.style.visibility = "";
+  }
+  job = null;
+  return true;
 }
 
 let last = 0, budget = 0, statusAt = 0;
 function frame(t) {
   const dt = Math.min(0.1, (t - last) / 1000 || 0);
   last = t;
-  if (!paused) {
-    budget += speed * dt;
-    let cap = 4000;
-    while (budget > 0 && cap-- > 0) budget -= Math.max(0.2, step());
-    if (budget > 0) budget = 0;
+  if (job) {
+    const rake = job.rake, done = work(25);
+    budget = 0;
+    if (!rake || done) relight();
+    if (done || t - statusAt > 120) { statusAt = t; showStatus(); }
+  } else {
+    if (!paused) {
+      budget += speed * dt;
+      let cap = 4000;
+      while (budget > 0 && cap-- > 0) budget -= Math.max(0.2, step());
+      if (budget > 0) budget = 0;
+    }
+    relight();
+    if (t - statusAt > 120) { statusAt = t; showStatus(); }
+    else placeBall();
   }
-  relight();
-  if (t - statusAt > 120) { statusAt = t; showStatus(); }
-  else placeBall();
   requestAnimationFrame(frame);
 }
 
@@ -1342,6 +1670,9 @@ function start(saved) {
   kind = KINDS.includes(saved.kind) || FORMS.indexOf(saved.kind) > 0 ? saved.kind : "gemengd";
   if (KINDS.includes(kind)) $("kind-" + kind).checked = true;
   if (saved.size >= 0.7 && saved.size <= 2) size = saved.size;
+  zand = saved.zand === "stempel" ? "stempel" : "glijden";
+  $("zand-" + zand).checked = true;
+  grainInit();
   $("size-" + String(size).replace(".", "")) && ($("size-" + String(size).replace(".", "")).checked = true);
   applySize();
   $("speed").value = sliderFromSpeed(speed);
@@ -1352,18 +1683,18 @@ function start(saved) {
   freshTable(saved.bak);
   showSpeed();
 
-  $("fMap").textContent = nf(Math.round(W * HT / 1024), 0) + " kB (" + W + " × " + HT + ")";
-  $("fState").textContent = "100 bytes, plus de baan";
-  $("fPeriod").textContent = "een paar miljoen patronen";
 
   $("speed").addEventListener("input", (ev) => { speed = speedFromSlider(Number(ev.target.value)); showSpeed(); });
   $("play").addEventListener("click", () => setPaused(!paused));
-  $("finish").addEventListener("click", () => { finishScene(); showStatus(); });
+  $("finish").addEventListener("click", () => { if (!job) job = { scene: sceneNo, rake: false, guard: 3e6 }; });
   for (const el of document.querySelectorAll('input[name="light"]')) {
     el.addEventListener("change", () => { light = el.value; setLight(light); });
   }
   for (const el of document.querySelectorAll('input[name="bak"]')) {
     el.addEventListener("change", () => { freshTable(el.value); });
+  }
+  for (const el of document.querySelectorAll('input[name="zand"]')) {
+    el.addEventListener("change", () => { zand = el.value; showCost(); freshTable(bak); });
   }
   for (const el of document.querySelectorAll('input[name="size"]')) {
     el.addEventListener("change", () => { size = Number(el.value); applySize(); freshTable(bak); });
@@ -1376,7 +1707,7 @@ function start(saved) {
 }
 
 const hot = window.claude && window.claude.hot;
-if (hot && hot.snapshot) hot.snapshot(() => ({ seed: seed0, speed, light, kind, bak, size }));
+if (hot && hot.snapshot) hot.snapshot(() => ({ seed: seed0, speed, light, kind, bak, size, zand }));
 if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
 </script>
 </body>

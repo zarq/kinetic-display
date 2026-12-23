@@ -470,7 +470,7 @@ static void setBak(int name)
 	} else {
 		HX = CX - R_OUT - 3;
 		HY = CY - R_OUT - 3;
-		RP = hypot(HX, HY);
+		RP = sqrt(HX * HX + HY * HY);   /* not hypot: see step() */
 		RT = RP;
 		for (int y = 0; y < HT; y++) {
 			int inside = y >= 1 && y <= HT - 2;
@@ -481,6 +481,7 @@ static void setBak(int name)
 	PITCH_B = PITCH_PX / RP;
 	memset(H, H0, sizeof H);
 	memset(Hf, 0, sizeof Hf);
+	pushes = 0;
 	for (int i = 0; i < W * HT; i++)   /* the sand's own pixels follow in relight */
 		NM[i] = img[i] == RIM ? 128u << 24 : 0;
 	memset(dug, 0, sizeof dug);
@@ -619,17 +620,24 @@ static uint32_t xs32(uint32_t *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 
 /* The grain: noise of about two pixels, its slopes, a colour per grain and a few glints. */
 static void grain_init(void)
 {
-	static float n0[512 * 512], g1[512 * 512];
+	/* the noise in whole 2^-24, summed as whole numbers, as the page does */
+	static uint32_t n0[512 * 512];
+	static float g1[512 * 512];
 	uint32_t st = 0x2545f491u;
 	for (int i = 0; i < 512 * 512; i++)
-		n0[i] = (xs32(&st) >> 8) / 16777216.0f;
+		n0[i] = xs32(&st) >> 8;
 	for (int y = 0; y < 512; y++)
+#ifdef __clang__
+		/* Apple clang 21 (2100.4.1.1) at -O2 vectorizes this loop wrongly: at
+		 * the tile's seam (x 1 to 3 and 511) it sums the wrong neighbours */
+#pragma clang loop vectorize(disable)
+#endif
 		for (int x = 0; x < 512; x++) {
-			float a = 0;
+			uint32_t a = 0;
 			for (int dy = -1; dy <= 1; dy++)
 				for (int dx = -1; dx <= 1; dx++)
 					a += n0[((y + dy) & 511) * 512 + ((x + dx) & 511)];
-			g1[y * 512 + x] = a / 9;
+			g1[y * 512 + x] = (float)(a / (9.0 * 16777216));
 		}
 	for (int y = 0; y < 512; y++)
 		for (int x = 0; x < 512; x++) {
@@ -2035,7 +2043,10 @@ static double step(void)
 		posAt(th2, b2);
 		x2 = ox;
 		y2 = oy;
-		dist = hypot(x2 - bx, y2 - by);
+		/* a square root, not hypot: libm's and V8's round hypot differently, and
+		 * the sand that slides works in floats, where such a last bit can in
+		 * time make a pixel of difference */
+		dist = sqrt((x2 - bx) * (x2 - bx) + (y2 - by) * (y2 - by));
 		if (dist <= 1.5 || ds < 2e-5)
 			break;
 		ds *= 0.5;
@@ -2144,6 +2155,7 @@ static void freshTable(int name)
 		newScene();
 		finishScene();
 	}
+	pushes = 0;   /* after raking always the same, loaded or worked out, as on the page */
 	relight(r);
 }
 
@@ -2251,6 +2263,55 @@ static void start(void)
 	grain_init();
 	setLight(light);
 	freshTable(bak);
+}
+
+/*
+ * --proefbaan, with --dump: instead of patterns the ball runs a fixed path
+ * made with + - * / and square roots only, which C and JavaScript round
+ * alike: a spiral out from the middle, a pitch apart, then five straight runs
+ * across it. ref.js runs the same path on the page, and the height map has
+ * to come out the same to the bit. The patterns can't show that for the sand
+ * that slides: their paths go through sin and cos, where libm and V8 differ
+ * in the last bit now and then, and floats feel that in time (a millionth of
+ * a pixel after three patterns, but not the same bits).
+ */
+static void proef_to(double nx, double ny)
+{
+	double mx = nx - bx, my = ny - by, d = sqrt(mx * mx + my * my);
+	if (d > 0.05) {
+		ux = mx / d;
+		uy = my / d;
+	}
+	bx = nx;
+	by = ny;
+	stamp(bx, by, ux, uy);
+}
+
+static void proefbaan(void)
+{
+	/* the spiral: turned by 2 atan(t) a step, t = 1 / 2r, so about a pixel a step */
+	const double grow = PITCH_PX / (2 * M_PI);
+	double r = 0, ex = 1, ey = 0;
+	while (r < RP) {
+		double t = r > 1 ? 0.5 / r : 0.5, c = (1 - t * t) / (1 + t * t), s = 2 * t / (1 + t * t);
+		double nx = c * ex - s * ey, ny = s * ex + c * ey;
+		ex = nx;
+		ey = ny;
+		r += grow * 2 * t;
+		proef_to(CX + r * ex, CY + r * ey);
+	}
+	static const double runs[5][4] = {
+		{ -0.95, -0.2, 0.95, 0.3 }, { 0.1, -0.95, -0.2, 0.95 }, { -0.7, 0.7, 0.7, -0.7 },
+		{ 0.9, 0.2, -0.9, -0.1 }, { -0.4, -0.85, 0.45, 0.85 },
+	};
+	for (int k = 0; k < 5; k++) {
+		double ax = CX + RP * runs[k][0], ay = CY + RP * runs[k][1];
+		double ex2 = CX + RP * runs[k][2], ey2 = CY + RP * runs[k][3];
+		double mx = ex2 - ax, my = ey2 - ay;
+		int n = (int)ceil(sqrt(mx * mx + my * my));
+		for (int i = 0; i <= n; i++)
+			proef_to(ax + mx * i / n, ay + my * i / n);
+	}
 }
 
 static int write_dump(const char *path)
@@ -3976,14 +4037,16 @@ int main(int argc, char **argv)
 {
 	const char *dump = NULL, *osd_text = NULL, *font_path = "/usr/share/zandtafel/osd.psf";
 	int scenes = 1, have_seed = 0, with_ball = 0, have_speed = 0, have_light = 0, have_bak = 0, have_kind = 0, have_size = 0;
+	int proef = 0;
 	for (int i = 1; i < argc; i++) {
 		const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 		if (!strcmp(a, "--version")) { puts(ZT_VERSION); return 0; }
-		if (!v && strcmp(a, "--ball")) { fprintf(stderr, "zandtafel: %s needs a value\n", a); return 2; }
+		if (!v && strcmp(a, "--ball") && strcmp(a, "--proefbaan")) { fprintf(stderr, "zandtafel: %s needs a value\n", a); return 2; }
 		if (!strcmp(a, "--seed")) { seed0 = (uint32_t)strtoul(v, NULL, 10); have_seed = 1; i++; }
 		else if (!strcmp(a, "--speed")) { speed = strtod(v, NULL); have_speed = 1; i++; }
 		else if (!strcmp(a, "--bak")) { bak = find_name(BAK_NAMES, 2, v, "bak"); have_bak = 1; i++; }
 		else if (!strcmp(a, "--ball")) { with_ball = 1; }
+		else if (!strcmp(a, "--proefbaan")) { proef = 1; }
 		else if (!strcmp(a, "--kind")) { kind = find_name(KIND_NAMES, KINDS, v, "kind"); have_kind = 1; i++; }
 		else if (!strcmp(a, "--light")) { light = find_name(LIGHT_NAMES, 3, v, "light"); have_light = 1; i++; }
 		else if (!strcmp(a, "--size")) { size = strtod(v, NULL); have_size = 1; i++; }
@@ -4006,7 +4069,7 @@ int main(int argc, char **argv)
 					"                 [--zand glijden|stempel (the page's)] [--hoek DEGREES (30)]\n"
 					"                 [--font FILE.psf] [--state FILE] [--stats SECONDS]\n"
 					"                 [--gpu ja|nee] [--gpu-test FILE.ppm]\n"
-					"                 [--dump FILE.ppm [--scenes N] [--ball] [--osd TEXT]]\n"
+					"                 [--dump FILE.ppm [--scenes N | --proefbaan] [--ball] [--osd TEXT]]\n"
 					"       zandtafel --version\n");
 			return 2;
 		}
@@ -4037,9 +4100,20 @@ int main(int argc, char **argv)
 		else snprintf(dir, sizeof dir, ".");
 		raked_dir = dir;
 	}
-	start();
+	if (proef && !dump) {
+		fprintf(stderr, "zandtafel: --proefbaan only with --dump\n");
+		return 2;
+	}
+	if (proef) {   /* the ball on the test path, in a fresh bowl */
+		sand_init();
+		grain_init();
+		setLight(light);
+		setBak(bak);
+		proefbaan();
+	} else
+		start();
 	if (dump) {
-		for (int i = 1; i < scenes; i++)
+		for (int i = 1; i < scenes && !proef; i++)
 			finishScene();
 		int r[4];
 		relight(r);

@@ -137,7 +137,7 @@ zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
           [--light warm|moon|amber] [--size 0.7..2]
           [--zand glijden|stempel] [--hoek GRADEN] [--gpu ja|nee]
           [--font FILE.psf] [--state FILE] [--stats SECONDS]
-zandtafel --dump FILE.ppm [--scenes N] [--ball] [--osd TEXT] [dezelfde opties]
+zandtafel --dump FILE.ppm [--scenes N | --proefbaan] [--ball] [--osd TEXT] [dezelfde opties]
 zandtafel --gpu-test FILE.ppm
 zandtafel --version
 ```
@@ -157,6 +157,7 @@ zandtafel --version
 | `--font`, `--state` | een ander lettertype of een ander bestand voor de bewaarde instellingen |
 | `--stats` | zo vaak de beelden per seconde en waar de tijd heen gaat in syslog, in plaats van elke 5 minuten |
 | `--dump` | geen scherm: N hele patronen tekenen en het beeld wegschrijven, met `FILE.ppm.h` (de hoogtekaart) |
+| `--proefbaan` | bij `--dump`: in plaats van patronen een vaste baan voor de vergelijking met de pagina (zie onder) |
 | `--ball`, `--osd` | bij `--dump`: de kogel, of een tekstvak, in het beeld |
 
 De patronen in de [README](../README.md) zijn zo gemaakt, en dus na te maken:
@@ -175,8 +176,9 @@ hem en naast hem terecht; er gaat niets verloren. Wat daarna steiler staat
 dan de storthoek (`--hoek`, standaard 30°) glijdt naar beneden, en van de
 kammen kruipt wat zand af, zodat die rond worden in plaats van scherp. Kruist
 de kogel een oudere groef, dan duwt hij de kammen daarvan opzij en valt er
-zand in. 35° en 45° gaven op het lijstje te hoge, te steile kammen, 25° iets
-te vlakke.
+zand in. 45° gaf op het lijstje te hoge, te steile kammen en 25° was al goed;
+30° is gekozen, en steiler hoeft niet. De pagina doet hetzelfde (de keuze
+"Zand").
 
 `--zand stempel` is het oude model: onder de kogel een vast profiel, ernaast
 een vaste kam, één byte per pixel, en wat hij wegdrukt verdwijnt.
@@ -216,20 +218,35 @@ schrijft dezelfde twee bestanden als `--dump`.
 
 ```sh
 make check       # tekent zandtafel nog wat de pagina tekent?
-make page-sha    # de hash van de pagina zelf, voor page-check.env
+make page-sha    # de hashes van de pagina zelf, voor page-check.env
 ```
 
-`page-check.env` legt de vergelijking vast: de opties en de sha256 van de
-hoogtekaart van de pagina. `check.sh` draait die op de Mac, `deploy.sh` in de
-armv7-omgeving van het lijstje, en de test van het image in het echte
-systeem. Verandert `index.html` iets aan de patronen, dan geeft
-`make page-sha` de nieuwe hash.
+`page-check.env` legt twee vergelijkingen vast, elk met de opties en de
+sha256 van de hoogtekaart van de pagina. `check.sh` draait ze op de Mac,
+`deploy.sh` in de armv7-omgeving van het lijstje, en de test van het image in
+het echte systeem. Verandert `index.html` iets aan de patronen of het zand,
+dan geeft `make page-sha` de nieuwe hashes.
 
-Voor golven zijn de hoogtekaarten bit voor bit gelijk, op een Mac en op de
+**De generator** (`PAGE_CHECK`): vijf patronen golven, met het oude
+stempelzand. Die hoogtekaarten zijn bit voor bit gelijk, op een Mac en op de
 armv7-musl van het lijstje. Lussen en de kaleidoscoop lopen lange paden van
 `sin`/`cos`/`atan2`, waar libm en V8 in het laatste bit kunnen verschillen;
 na een reeks daarvan kan het beeld een paar pixels van de pagina afwijken,
 wat niet te zien is. De patronen zelf zijn dezelfde: keuzes in de generator
 hebben een speling (`EPS`), zodat zo'n laatste bit niet beslist.
+
+**Het zand dat glijdt** (`SAND_CHECK`): hier zou zo'n laatste bit in de plaats
+van de kogel de hele kaart doen verschillen, want de floats ronden het niet
+weg. Daarom rijdt de kogel voor deze vergelijking een vaste baan
+(`--proefbaan`): een spiraal en vijf rechte stukken over de bak, uitgerekend
+met alleen optellen, aftrekken, vermenigvuldigen, delen en wortels. Die
+rondt de processor volgens IEEE 754 af, in C net als in JavaScript, en de
+pagina rekent het zand in float32 met `Math.fround` na elke bewerking, zoals
+C met `float`. Om dezelfde reden gebruiken beide `sqrt` en geen `hypot`. De
+hoogtekaarten zijn dan bit voor bit gelijk; het licht wijkt hooguit 2 (van
+de 255) af, in een handvol pixels.
+
 `-ffp-contract=off` voorkomt dat de compiler vermenigvuldigen en optellen
-samenvoegt, wat meer van zulke verschillen zou geven.
+samenvoegt, wat meer van zulke verschillen zou geven. De korreltegel wordt
+met hele getallen opgeteld, en Apple clang mag die lus niet vectoriseren:
+dat ging aan de naad van de tegel mis.

@@ -58,6 +58,8 @@ afhankelijkheden, op de lettertypen van Google Fonts na.
 - **Bak:** een ronde bak midden op het scherm, of schermvullend. Bij
   schermvullend loopt de kogel langs de rand van het scherm waar het patroon
   buiten beeld zou vallen. Wisselen strijkt het zand glad.
+- **Zand:** zand dat opzij gaat en wegglijdt (standaard, zoals op het
+  lijstje), of het oude stempelzand. Wisselen strijkt het zand glad.
 - **Soort patroon:** gemengd, alleen golven, alleen lussen of alleen
   kaleidoscoop. De keuze gaat in bij het volgende patroon.
 - **Kogel en groef:** 1×, 1,5× of 2×, de maat van het lijstje. Wisselen strijkt
@@ -79,12 +81,19 @@ kunnen.
    groefbreedte op, zodat een patroon al het oude zand overschrijft. Een
    patroon eindigt in het midden of aan de rand en het volgende begint daar.
    De andere helft van de generator maakt de [kaleidoscoop](#kaleidoscoop).
-2. **Zand.** Een hoogtekaart van één byte per pixel. De kogel stempelt er een
-   groef met opgeduwde randen in. Dat zand valt wel in een oudere groef, maar
-   niet in het verse stukje achter de kogel: zo loopt een groef ook door een
-   scherpe bocht zonder onderbreking door.
-3. **Licht.** Zet de helling van het zand om in een kleur uit een tabel van
-   256 tinten, alleen voor het vlak dat is gewijzigd.
+2. **Zand.** Een hoogtekaart met een float per pixel. De kogel drukt zijn
+   ronde onderkant erin, en het zand dat hij wegdrukt komt voor hem en naast
+   hem terecht: er gaat niets verloren. Wat daarna steiler staat dan de
+   storthoek van 30° glijdt naar beneden, en van de kammen kruipt wat zand af,
+   zodat ze rond worden. Kruist de kogel een oudere groef, dan duwt hij de
+   kammen daarvan opzij en valt er zand in. Het oude model, nog te kiezen,
+   stempelt een vast profiel in een kaart van één byte per pixel.
+3. **Licht.** Valt van linksboven, met een aandeel vanaf de rand, en rekent
+   per pixel de helling en hoe hol het zand ligt, alleen voor het vlak dat is
+   gewijzigd. Daaroverheen ligt de korrel van het zand, een naadloze tegel
+   van 512 × 512, waarin hier en daar een korrel zacht oplicht. De kogel is
+   van staal: hij krijgt de kleur van het licht en spiegelt naar zijn rand
+   toe het zand.
 
 ## Op het lijstje
 
@@ -93,8 +102,9 @@ Pix-Star te laten draaien. Het beeld in de browser is daarom precies zo groot
 als het scherm van dat lijstje: 1024 × 768 pixels.
 
 `frame/zandtafel.c` volgt het script van de pagina deel voor deel en tekent
-voor dezelfde instellingen dezelfde patronen, golven zelfs bit voor bit (`make
--C frame check`). Het systeem op de SD-kaart komt uit
+voor dezelfde instellingen dezelfde patronen, golven zelfs bit voor bit. Het
+zand dat glijdt komt op een vaste proefbaan ook bit voor bit hetzelfde uit
+(`make -C frame check`). Op het lijstje rekent de GPU het licht. Het systeem op de SD-kaart komt uit
 [vphoto-frame-linux](https://github.com/zarq/vphoto-frame-linux), branch
 `pixstar`, dat deze repository als submodule opneemt. `frame/deploy.sh` zet
 een nieuwe versie op een draaiend lijstje, zonder de kaart opnieuw te
@@ -139,10 +149,11 @@ Gemeten in de browser bij een kaart van 1024 × 768 pixels.
 
 | Onderdeel | Omvang |
 | --- | --- |
-| Zandkaart | 768 kB, één byte per pixel |
-| Hoe vers een groef is | 3 MB, vier bytes per pixel |
+| Zandkaart | 3 MB, een float per pixel (stempelzand: 768 kB, één byte per pixel) |
+| Korrel | 1 MB, een tegel van 512 × 512 met vier bytes per pixel |
 | Toestand van de generator | ongeveer 100 bytes, plus de baan van een kaleidoscoop |
-| Werk per stap | een vierkant van 15 × 15 pixels bij maat 1, 27 × 27 bij maat 2 |
+| Werk per stap | een vierkant van 17 × 17 pixels bij maat 1, 33 × 33 bij maat 2; om de stap glijdt het zand in een iets groter vierkant |
+| Harken | een heel patroon: in de browser ongeveer een seconde, schermvullend twee tot vier |
 | Herhaling van de reeks | na een paar miljoen patronen |
 
 De parameters van een patroon komen uit een xorshift32-generator met vier
