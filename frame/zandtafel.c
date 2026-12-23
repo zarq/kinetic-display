@@ -1,19 +1,24 @@
 /*
  * zandtafel: the kinetic sand table of ../index.html, in C,
- * full screen on the frame through DRM/KMS: two dumb buffers and page flips,
- * raw ioctls, no libraries beyond libc and libm.
+ * full screen on the frame through DRM/KMS: page flips, raw ioctls, linked
+ * against libc and libm only. With Mesa on the system (opened with dlopen)
+ * the GPU lights the sand and draws the ball; without it the CPU does, into
+ * two dumb buffers.
  *
  * The page's script has three parts written to move to C one to one, and they
  * are here in the same order and with the same names: the generator (the
- * ball's path), the sand (a height map, one byte per pixel) and the light
- * (height to colour, only for the area that changed). The generator draws
- * from the same xorshift32 sequence, so --seed 7 makes the patterns that
- * index.html#zaad-7 makes.
+ * ball's path), the sand (a height map: floats for the sand that slides,
+ * --zand glijden, or one byte per pixel for the page's old stamp) and the
+ * light (height to colour, only for the area that changed). The generator
+ * draws from the same xorshift32 sequence, so --seed 7 makes the patterns
+ * that index.html#zaad-7 makes.
  *
  *   zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
  *             [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
- *             [--light warm|moon|amber]
+ *             [--light warm|moon|amber] [--size 0.7..2]
+ *             [--zand glijden|stempel] [--hoek DEGREES] [--gpu ja|nee]
  *   zandtafel --dump FILE.ppm [--scenes N] [--ball] [same options]
+ *   zandtafel --gpu-test FILE.ppm
  *
  * --dump draws N whole patterns without a screen and writes the picture (and
  * FILE.ppm.h, the raw height map): the check against the browser on any
@@ -36,6 +41,7 @@
 
 #ifdef __linux__
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -87,6 +93,7 @@ static double jsround(double v) { return floor(v + 0.5); }
 
 /* ---------- 2. sand ---------- */
 static uint8_t H[W * HT];
+static int16_t spanL[HT], spanR[HT];   /* per row, where there is sand */
 
 #define Q 8
 #define LUT_MAX 1600           /* ceil((R_OUT + 1)^2 * Q) + 1 at SIZE_HI */
@@ -94,6 +101,8 @@ static int lut_n;              /* the part in use: 451 at size 1 */
 static uint8_t CARVE[LUT_MAX];  /* 255 = no digging here */
 static uint8_t RIDGE[LUT_MAX];  /* 0 = no crest here */
 static double R_OUT2;
+
+static void glijden_init(void);
 
 static void sand_init(void)
 {
@@ -108,6 +117,7 @@ static void sand_init(void)
 	lut_n = (int)ceil((R_OUT + 1) * (R_OUT + 1) * Q) + 1;
 	R_ZERO = R_CREST * sqrt(GROOVE_DEPTH / (GROOVE_DEPTH + RIDGE_HEIGHT));
 	R_OUT2 = R_OUT * R_OUT;
+	glijden_init();
 	for (int q = 0; q < lut_n; q++) {
 		double d = sqrt((q + 0.5) / Q), r = d / R_CREST;
 		CARVE[q] = 255;
@@ -147,8 +157,17 @@ static void ride(double dist)
  * (min). Beside and ahead of it: push sand up (max). Nothing is pushed up
  * behind the ball, or it would fill its own groove.
  */
+static void push(double x, double y, double ux, double uy);
+static int zand = 1;   /* ZAND_GLIJDEN; ZAND_STEMPEL is the page's, below */
+static int sand_off;   /* the ball goes its way and leaves the sand alone */
+
 static void stamp(double x, double y, double ux, double uy)
 {
+	if (zand) {
+		if (!sand_off)
+			push(x, y, ux, uy);
+		return;
+	}
 	int cx = (int)jsround(x), cy = (int)jsround(y);
 	int x0 = cx - S, x1 = cx + S, y0 = cy - S, y1 = cy + S;
 	const uint32_t here = (uint32_t)way;
@@ -187,11 +206,237 @@ static void stamp(double x, double y, double ux, double uy)
 	if (y1 > dy1) dy1 = y1;
 }
 
+/*
+ * ---------- 2b. sand that moves (--zand glijden, the frame's own) ----------
+ * The stamp above is the page's: below the ball it digs to a fixed profile,
+ * beside it it raises a fixed ridge, and what it digs is gone. Here the ball
+ * presses its own round underside into the sand, and the sand it takes goes
+ * ahead of it and to both sides, none of it lost. Then whatever got steeper
+ * than sand can stand slides down until it can: crests round off, walls lean
+ * to the angle of repose, and where the ball crosses an older groove it shoves
+ * that groove's ridges aside and spills sand into it.
+ *
+ * Heights are floats in pixels, 0 the smoothed sand. Angle of repose: dry sand
+ * stands at about 33-35 degrees and starts to slide a few degrees steeper
+ * (2026-12-23, Wikipedia and engineering tables); --hoek sets the first, the
+ * second is 4 degrees more. The default is 30: on the frame 35 and 45 made
+ * the ridges too high and steep, 25 a little flat (Ivo, 2026-12-23).
+ */
+enum { ZAND_STEMPEL, ZAND_GLIJDEN };
+static const char *const ZAND_NAMES[] = { "stempel", "glijden" };
+#define HOEK_DEFAULT 30
+static double hoek = HOEK_DEFAULT;     /* degrees */
+static float Hf[W * HT];
+static double BALL_DEPTH;              /* how deep the ball rides in the sand */
+static double TOUCH;                   /* half the width of what it presses in */
+static float T_REST, T_SLIDE;          /* tan of the angles: a height step per pixel */
+static int PB;                         /* half side of push's window */
+/* by squared distance from the ball's centre, in quarters of a pixel squared */
+#define DQ 4
+#define D_N (2 * 40 * 40 * DQ)
+static float UNDER[D_N];               /* the ball's underside, relative to the sand; huge: not under it */
+static float RINGW[D_N];               /* how much of its sand goes there, before the direction */
+static float INVD[D_N];                /* 1 / distance */
+static int d_n;
+static float wbuf[(2 * 40 + 1) * (2 * 40 + 1)];
+static unsigned pushes;
+static const float CREEP = 0.5f;       /* how much of a crest's excess creeps off it, a pass */
+static const float VCREEP = 0.15f;     /* and into hollows */
+#define CPASS 2                        /* passes every other push */
+
+static void glijden_init(void)
+{
+	/* the imprint a little narrower than the windings are apart, so a berm stays between them */
+	TOUCH = 0.42 * PITCH_PX;
+	BALL_DEPTH = BALL_R - sqrt(BALL_R * BALL_R - TOUCH * TOUCH);
+	T_REST = (float)tan(hoek * M_PI / 180);
+	T_SLIDE = (float)tan((hoek + 4) * M_PI / 180);
+	/* the ring the sand goes to: from just outside the imprint, 1.4 px wide (at size 1) */
+	double rc = TOUCH + 0.8 * size, rw = 1.4 * size, top = BALL_R - BALL_DEPTH;
+	/* far enough out for the ring, and for the ball's underside down to 4 px above the sand */
+	double dig = sqrt(BALL_R * BALL_R - fmax(top - 4 * size, 0) * fmax(top - 4 * size, 0));
+	PB = (int)ceil(fmax(dig, rc + 2.5 * rw));
+	if (PB > 39) PB = 39;
+	d_n = (PB + 1) * (PB + 1) * 2 * DQ;
+	if (d_n > D_N) d_n = D_N;
+	for (int q = 0; q < d_n; q++) {
+		double d2 = (q + 0.5) / DQ, d = sqrt(d2), e = (d - rc) / rw;
+		UNDER[q] = d2 < BALL_R * BALL_R ? (float)(top - sqrt(BALL_R * BALL_R - d2)) : 1e30f;
+		RINGW[q] = (float)exp(-e * e);
+		INVD[q] = (float)(1 / d);
+	}
+}
+
+static int inside(int x, int y) { return x >= spanL[y] && x <= spanR[y]; }
+
+/*
+ * Sand slides: between two neighbours (diagonals too) a step steeper than
+ * T_SLIDE moves sand down until the step is T_REST. Over the rectangle,
+ * once; sand never leaves the bowl. Each pixel deals with the four
+ * neighbours after it (right, and the three below), so every pair once.
+ */
+static inline void slide_pair(float *a, float *b, float lim, float rest)
+{
+	float d = *a - *b, m;
+	if (d > lim) m = 0.4f * (d - rest);
+	else if (d < -lim) m = 0.4f * (d + rest);
+	else return;
+	*a -= m;
+	*b += m;
+}
+
+static void slide(int x0, int y0, int x1, int y1)
+{
+	if (x0 < 1) x0 = 1;
+	if (y0 < 1) y0 = 1;
+	if (x1 > W - 2) x1 = W - 2;
+	if (y1 > HT - 2) y1 = HT - 2;
+	const float ts = T_SLIDE, tr = T_REST, tsd = ts * (float)M_SQRT2, trd = tr * (float)M_SQRT2;
+	for (int y = y0; y <= y1; y++) {
+		int a = x0 > spanL[y] ? x0 : spanL[y], e = x1 < spanR[y] ? x1 : spanR[y];
+		/* where all four are sand: no checks */
+		int ia = a, ie = e;
+		if (ia < spanL[y + 1] + 1) ia = spanL[y + 1] + 1;
+		if (ie > spanR[y] - 1) ie = spanR[y] - 1;
+		if (ie > spanR[y + 1] - 1) ie = spanR[y + 1] - 1;
+		float *h = Hf + y * W;
+		for (int x = a; x <= e; x++) {
+			if (x == ia && ia <= ie) {
+				for (; x <= ie; x++) {
+					float *p = h + x;
+					slide_pair(p, p + 1, ts, tr);
+					slide_pair(p, p + W - 1, tsd, trd);
+					slide_pair(p, p + W, ts, tr);
+					slide_pair(p, p + W + 1, tsd, trd);
+				}
+				if (x > e) break;
+			}
+			float *p = h + x;
+			if (inside(x + 1, y)) slide_pair(p, p + 1, ts, tr);
+			if (inside(x - 1, y + 1)) slide_pair(p, p + W - 1, tsd, trd);
+			if (inside(x, y + 1)) slide_pair(p, p + W, ts, tr);
+			if (inside(x + 1, y + 1)) slide_pair(p, p + W + 1, tsd, trd);
+		}
+	}
+}
+
+/*
+ * Sand creeps off crests: where a pixel stands above the mean of its four
+ * neighbours (a crest, a ridge's top), part of that goes to them; where it
+ * lies below (a hollow), a smaller part comes from them. Straight slopes are
+ * left as they are; no sand is lost.
+ */
+static void creep_edge(int x, int y)
+{
+	int i = y * W + x;
+	int l = inside(x - 1, y), r = inside(x + 1, y), u = inside(x, y - 1), d = inside(x, y + 1);
+	int n = l + r + u + d;
+	if (!n) return;
+	float mean = ((l ? Hf[i - 1] : 0) + (r ? Hf[i + 1] : 0) + (u ? Hf[i - W] : 0) + (d ? Hf[i + W] : 0)) / n;
+	float c = Hf[i] - mean;
+	float m = (c > 0 ? CREEP : VCREEP) / n * c;   /* to each neighbour that is sand; from them when < 0 */
+	Hf[i] -= m * n;
+	if (l) Hf[i - 1] += m;
+	if (r) Hf[i + 1] += m;
+	if (u) Hf[i - W] += m;
+	if (d) Hf[i + W] += m;
+}
+
+static void creep(int x0, int y0, int x1, int y1)
+{
+	if (x0 < 1) x0 = 1;
+	if (y0 < 1) y0 = 1;
+	if (x1 > W - 2) x1 = W - 2;
+	if (y1 > HT - 2) y1 = HT - 2;
+	const float kc = CREEP / 4, kv = VCREEP / 4;
+	for (int y = y0; y <= y1; y++) {
+		int a = x0 > spanL[y] ? x0 : spanL[y], e = x1 < spanR[y] ? x1 : spanR[y];
+		int ia = a, ie = e;
+		if (ia < spanL[y] + 1) ia = spanL[y] + 1;
+		if (ia < spanL[y - 1]) ia = spanL[y - 1];
+		if (ia < spanL[y + 1]) ia = spanL[y + 1];
+		if (ie > spanR[y] - 1) ie = spanR[y] - 1;
+		if (ie > spanR[y - 1]) ie = spanR[y - 1];
+		if (ie > spanR[y + 1]) ie = spanR[y + 1];
+		float *h = Hf + y * W;
+		for (int x = a; x <= e; x++) {
+			if (x == ia && ia <= ie) {
+				for (; x <= ie; x++) {
+					float *p = h + x;
+					float c = p[0] - 0.25f * (p[-1] + p[1] + p[-W] + p[W]);
+					float m = (c > 0 ? kc : kv) * c;
+					p[0] -= 4 * m;
+					p[-1] += m;
+					p[1] += m;
+					p[-W] += m;
+					p[W] += m;
+				}
+				if (x > e) break;
+			}
+			creep_edge(x, y);
+		}
+	}
+}
+
+/* The ball at (x, y), moving in direction (ux, uy): dig, put the sand aside, let it slide. */
+static void push(double x, double y, double ux, double uy)
+{
+	int cx = (int)jsround(x), cy = (int)jsround(y);
+	int x0 = cx - PB, x1 = cx + PB, y0 = cy - PB, y1 = cy + PB;
+	if (x0 < 1) x0 = 1;
+	if (y0 < 1) y0 = 1;
+	if (x1 > W - 2) x1 = W - 2;
+	if (y1 > HT - 2) y1 = HT - 2;
+	const float fx = (float)x, fy = (float)y, fux = (float)ux, fuy = (float)uy;
+	float taken = 0, wsum = 0;
+	int side = 2 * PB + 1;
+	for (int py = y0; py <= y1; py++) {
+		float dy = py - fy;
+		int a = x0 > spanL[py] ? x0 : spanL[py], e = x1 < spanR[py] ? x1 : spanR[py];
+		float *w = wbuf + (py - y0) * side - x0, *h = Hf + py * W;
+		for (int px = a; px <= e; px++) {
+			float dx = px - fx;
+			int q = (int)((dx * dx + dy * dy) * DQ);
+			w[px] = 0;
+			if (q >= d_n) continue;
+			float under = UNDER[q];   /* the ball's underside */
+			if (h[px] > under) {
+				taken += h[px] - under;
+				h[px] = under;
+			}
+			float f = (dx * fux + dy * fuy) * INVD[q] + 0.6f;   /* ahead and beside, not behind */
+			if (f > 0) {
+				w[px] = RINGW[q] * f;
+				wsum += w[px];
+			}
+		}
+	}
+	if (taken > 0 && wsum > 0) {
+		float per = (float)(taken / wsum);
+		for (int py = y0; py <= y1; py++) {
+			int a = x0 > spanL[py] ? x0 : spanL[py], e = x1 < spanR[py] ? x1 : spanR[py];
+			for (int px = a; px <= e; px++)
+				Hf[py * W + px] += per * wbuf[(py - y0) * side + (px - x0)];
+		}
+	}
+	if (++pushes % 2 == 0) {   /* the ball moves about a pixel a push: the next window overlaps */
+		slide(x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+		for (int p = 0; p < CPASS; p++)
+			creep(x0 - 2, y0 - 2, x1 + 2, y1 + 2);
+	}
+	x0 -= 5; y0 -= 5; x1 += 5; y1 += 5;   /* the slide's reach, and the normals' */
+	if (x0 < dx0) dx0 = x0;
+	if (y0 < dy0) dy0 = y0;
+	if (x1 > dx1) dx1 = x1;
+	if (y1 > dy1) dy1 = y1;
+}
+
 /* ---------- 3. light ---------- */
 /* XRGB8888, the screen's format (the page's ABGR, byte-swapped) */
 static uint32_t img[W * HT];
+static uint32_t NM[W * HT];   /* the moving sand's surface, for its light: 3b below */
 static uint32_t PAL[256];
-static int16_t spanL[HT], spanR[HT];   /* per row, where there is sand */
+static unsigned pal_gen;   /* counts the palettes made, so the GPU knows when to take the new one */
 #define BG 0x000f1216u     /* the screen outside the bowl */
 #define RIM 0x002e2318u    /* the rim of the round bowl */
 
@@ -235,6 +480,9 @@ static void setBak(int name)
 	}
 	PITCH_B = PITCH_PX / RP;
 	memset(H, H0, sizeof H);
+	memset(Hf, 0, sizeof Hf);
+	for (int i = 0; i < W * HT; i++)   /* the sand's own pixels follow in relight */
+		NM[i] = img[i] == RIM ? 128u << 24 : 0;
 	memset(dug, 0, sizeof dug);
 	way = 1000.4;                      /* nothing is fresh yet */
 	theta = 0;
@@ -258,6 +506,34 @@ static const double LIGHTS[3][3][3] = {
 	{ { 40, 18, 6 }, { 206, 134, 52 }, { 255, 232, 170 } },
 };
 
+/*
+ * The ball's colours under light l: light steel grey, moved towards the
+ * light's middle colour (the highlight towards its top colour), each divided
+ * by its brightness so the ball stays as light as it is: the grey 12 %, the
+ * highlight 50 %. Towards its rim it mirrors the sand around it, as steel
+ * does at a grazing angle: BALL_ENV, the colour of the sand lying flat, up to
+ * BALL_ENVK of it at the rim, with the fourth power of the distance from the
+ * centre. After PAL.
+ */
+static double BALL_COL[4][3], BALL_ENV[3];   /* the gradient's colours and the sand's, 0 to 255 */
+#define BALL_ENVK 0.55
+static void ball_light(int l)
+{
+	static const double grey[4] = { 252, 178, 105, 62 }, k[4] = { 0.5, 0.12, 0.12, 0.12 };
+	uint32_t e = PAL[112];
+	BALL_ENV[0] = e >> 16 & 255;
+	BALL_ENV[1] = e >> 8 & 255;
+	BALL_ENV[2] = e & 255;
+	for (int i = 0; i < 4; i++) {
+		const double *c = LIGHTS[l][i == 0 ? 2 : 1];
+		double lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+		for (int ch = 0; ch < 3; ch++) {
+			double v = grey[i] * (1 + k[i] * (c[ch] / lum - 1));
+			BALL_COL[i][ch] = v > 255 ? 255 : v;
+		}
+	}
+}
+
 static void setLight(int l)
 {
 	const double (*L)[3] = LIGHTS[l];
@@ -270,6 +546,8 @@ static void setLight(int l)
 		int bl = (int)(a[2] + (e[2] - a[2]) * t);
 		PAL[s] = (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)bl;
 	}
+	ball_light(l);
+	pal_gen++;
 	dx0 = 0;
 	dy0 = 0;
 	dx1 = W - 1;
@@ -282,7 +560,7 @@ static void setLight(int l)
  * Returns the area it redrew in *r (x0, y0, x1, y1), or 0 if nothing changed.
  */
 static const double LIGHT_X = -0.55, LIGHT_Y = -0.70, EDGE = 0.55, SLOPE = 1.15, LIFT = 0.55;
-static int relight(int r[4])
+static int relight_stempel(int r[4])
 {
 	if (dx1 < dx0)
 		return 0;
@@ -310,6 +588,137 @@ static int relight(int r[4])
 	dx1 = -1;
 	dy1 = -1;
 	return 1;
+}
+
+/*
+ * ---------- 3b. light for the sand that moves ----------
+ * In two halves, so the GPU can do the second. First, per pixel of the
+ * changed area, what the sand is there: its slope (a 3x3 Sobel over the
+ * heights, so a normal from a few pixels rather than two) and how hollow it
+ * lies (below the mean of its ring of 2 px), packed into NM. Then the light:
+ * that surface with a grain on it from GR, a tile of 512 x 512 that repeats
+ * without a seam, lit softly from the top left with the LED ring's share, a
+ * little darker in the hollows, now and then a grain that glints: a soft spot
+ * of two or three pixels, faint on the flat, brighter on a slope that faces
+ * the light, never white. shade_px() is the CPU's; the GPU's shader does the
+ * same sums.
+ *
+ * NM per pixel, as bytes R G B A (GL's RGBA): slope x and y at 128 + 64 per
+ * pixel of height per pixel, hollowness at 128 + 48 per pixel, and A: 255
+ * sand, 128 the round bowl's rim, 0 the screen around it.
+ */
+static uint32_t GR[512 * 512];   /* R G: the grain's slope, B: its colour, A: how much it glints */
+static int gpu_on;               /* the GPU draws the picture: no img needed */
+static const float SL_ENC = 64, CAV_ENC = 48;
+static const float LZ = 0.9f, WRAP = 0.6f, CONTRAST = 0.75f, GRAIN_N = 0.07f, ALBEDO = 0.05f;
+/* a glint: from lam GLINT_AT up, to GLINT brighter (of the palette's 1) at lam 1 */
+static const float CAVK = 0.10f, GLINT = 0.14f, GLINT_AT = 0.6f;
+
+static uint32_t xs32(uint32_t *s) { *s ^= *s << 13; *s ^= *s >> 17; *s ^= *s << 5; return *s; }
+
+/* The grain: noise of about two pixels, its slopes, a colour per grain and a few glints. */
+static void grain_init(void)
+{
+	static float n0[512 * 512], g1[512 * 512];
+	uint32_t st = 0x2545f491u;
+	for (int i = 0; i < 512 * 512; i++)
+		n0[i] = (xs32(&st) >> 8) / 16777216.0f;
+	for (int y = 0; y < 512; y++)
+		for (int x = 0; x < 512; x++) {
+			float a = 0;
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++)
+					a += n0[((y + dy) & 511) * 512 + ((x + dx) & 511)];
+			g1[y * 512 + x] = a / 9;
+		}
+	for (int y = 0; y < 512; y++)
+		for (int x = 0; x < 512; x++) {
+			float sx = (g1[y * 512 + ((x + 1) & 511)] - g1[y * 512 + ((x - 1) & 511)]) * 6;
+			float sy = (g1[((y + 1) & 511) * 512 + x] - g1[((y - 1) & 511) * 512 + x]) * 6;
+			int r = (int)lrintf(128 + sx * 127), g = (int)lrintf(128 + sy * 127);
+			int b = (int)(xs32(&st) >> 24);
+			r = r < 0 ? 0 : r > 255 ? 255 : r;
+			g = g < 0 ? 0 : g > 255 ? 255 : g;
+			GR[y * 512 + x] = (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16;
+		}
+	/* the glints: 3 in 1000 pixels, each a spot that fades over a pixel around it */
+	static const int spot[3][3] = { { 40, 96, 40 }, { 96, 255, 96 }, { 40, 96, 40 } };
+	for (int y = 0; y < 512; y++)
+		for (int x = 0; x < 512; x++) {
+			if ((xs32(&st) >> 8) >= 0.003 * 16777216) continue;
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++) {
+					uint32_t *p = &GR[((y + dy) & 511) * 512 + ((x + dx) & 511)];
+					uint32_t a = (uint32_t)spot[dy + 1][dx + 1];
+					if (a > *p >> 24) *p = (*p & 0xffffffu) | a << 24;
+				}
+		}
+}
+
+static int clampi(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+
+static uint32_t shade_px(int x, int y, uint32_t nm)
+{
+	uint32_t g = GR[(y & 511) * 512 + (x & 511)];
+	float sx = ((int)(nm & 255) - 128) / SL_ENC + ((int)(g & 255) - 128) / 128.0f * GRAIN_N;
+	float sy = ((int)(nm >> 8 & 255) - 128) / SL_ENC + ((int)(g >> 8 & 255) - 128) / 128.0f * GRAIN_N;
+	float cav = ((int)(nm >> 16 & 255) - 128) / CAV_ENC;
+	float lx = (float)(LIGHT_X + EDGE * (x - CX) / RT), ly = (float)(LIGHT_Y + EDGE * (y - CY) / RT);
+	float ll = 1 / sqrtf(lx * lx + ly * ly + LZ * LZ), lz = LZ * ll;
+	lx *= ll;
+	ly *= ll;
+	float lam = (lz - sx * lx - sy * ly) / sqrtf(sx * sx + sy * sy + 1);
+	float diff = (lam + WRAP) / (1 + WRAP), flat = (lz + WRAP) / (1 + WRAP);
+	if (diff < 0) diff = 0;
+	float ao = 1 + CAVK * cav;
+	ao = ao < 0.7f ? 0.7f : ao > 1.1f ? 1.1f : ao;
+	float alb = 1 + ALBEDO * ((int)(g >> 16 & 255) - 128) / 128.0f;
+	float glint = lam > GLINT_AT ? (g >> 24) / 255.0f * (lam - GLINT_AT) * (GLINT / (1 - GLINT_AT)) : 0;
+	float s = 0.5f + (diff / flat * ao * alb - 1) * CONTRAST + glint;
+	return PAL[clampi((int)(s * 255))];
+}
+
+/* NM for the sand at i: slope and hollowness */
+static uint32_t surface_at(int i)
+{
+	const float *h = Hf + i;
+	float gx = ((h[-W + 1] + 2 * h[1] + h[W + 1]) - (h[-W - 1] + 2 * h[-1] + h[W - 1])) / 8;
+	float gy = ((h[W - 1] + 2 * h[W] + h[W + 1]) - (h[-W - 1] + 2 * h[-W] + h[-W + 1])) / 8;
+	float ring = (h[-2] + h[2] + h[-2 * W] + h[2 * W] + h[-2 * W - 2] + h[-2 * W + 2] + h[2 * W - 2] + h[2 * W + 2]) / 8;
+	int r = clampi((int)lrintf(128 + gx * SL_ENC)), g = clampi((int)lrintf(128 + gy * SL_ENC));
+	int b = clampi((int)lrintf(128 + (h[0] - ring) * CAV_ENC));
+	return (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16 | 255u << 24;
+}
+
+/* NM (and, without the GPU, img) for the area that changed */
+static int relight_glijden(int r[4])
+{
+	if (dx1 < dx0)
+		return 0;
+	int x0 = dx0 > 2 ? dx0 : 2, x1 = dx1 < W - 3 ? dx1 : W - 3;
+	int y0 = dy0 > 2 ? dy0 : 2, y1 = dy1 < HT - 3 ? dy1 : HT - 3;
+	for (int y = y0; y <= y1; y++) {
+		int a = x0 > spanL[y] ? x0 : spanL[y], e = x1 < spanR[y] ? x1 : spanR[y];
+		for (int x = a, i = y * W + a; x <= e; x++, i++) {
+			NM[i] = surface_at(i);
+			if (!gpu_on)
+				img[i] = shade_px(x, y, NM[i]);
+		}
+	}
+	r[0] = x0;
+	r[1] = y0;
+	r[2] = x1;
+	r[3] = y1;
+	dx0 = W;
+	dy0 = HT;
+	dx1 = -1;
+	dy1 = -1;
+	return 1;
+}
+
+static int relight(int r[4])
+{
+	return zand == ZAND_GLIJDEN ? relight_glijden(r) : relight_stempel(r);
 }
 
 /* ---------- 1. generator ---------- */
@@ -1659,13 +2068,82 @@ static void finishScene(void)
 		step();
 }
 
+/*
+ * A freshly raked bowl of the moving sand: always the same pattern for the
+ * same bowl, pattern kind and size, worked out once (on the frame that takes
+ * a while) and kept in RAKED_DIR. To put it back, the ball goes the same way
+ * again without touching the sand, so the patterns after it start where it
+ * ended; those are as random as ever. Not for --dump, which works it out from
+ * --seed.
+ */
+static const char *raked_dir;          /* NULL: work it out every time */
+#define PATH_N 400
+
+static void raked_path(char *path, size_t n, int name)
+{
+	char key[256];
+	snprintf(key, sizeof key, "%d %d %.3f %.2f %.4f %.4f %.4f %.4f %d %.4f", name, kind, size, hoek, TOUCH,
+		 RINGW[0], UNDER[0], CREEP, CPASS, VCREEP);
+	uint32_t h = 2166136261u;          /* FNV-1a: what it was made with */
+	for (const char *c = key; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+	snprintf(path, n, "%s/geharkt-%s-%s-%.2f-%08x.zand", raked_dir, BAK_NAMES[name], KIND_NAMES[kind], size, h);
+}
+
+static int raked_load(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	int ok = fread(Hf, sizeof Hf, 1, f) == 1 && fgetc(f) == EOF;
+	fclose(f);
+	return ok ? 0 : -1;
+}
+
+static void raked_save(const char *path)
+{
+	char tmp[PATH_N + 8];
+	mkdir(raked_dir, 0755);
+	snprintf(tmp, sizeof tmp, "%s.new", path);
+	FILE *f = fopen(tmp, "wb");
+	if (!f) { perror(tmp); return; }
+	int ok = fwrite(Hf, sizeof Hf, 1, f) == 1;
+	if (fclose(f) == 0 && ok) rename(tmp, path);
+	else remove(tmp);
+}
+
 /* A new bowl of smoothed sand, with one pattern in it so it doesn't open empty. */
 static void freshTable(int name)
 {
 	int r[4];
 	setBak(name);
-	newScene();
-	finishScene();
+	if (zand == ZAND_GLIJDEN && raked_dir) {
+		uint32_t own = rng;
+		rng = 0x9e3779b9u ^ (uint32_t)name;
+		char path[PATH_N];
+		raked_path(path, sizeof path, name);
+		struct timespec t0, t1;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		int have = raked_load(path) == 0;
+		sand_off = have;
+		newScene();
+		finishScene();
+		sand_off = 0;
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		double secs = t1.tv_sec - t0.tv_sec + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+		if (have)
+			fprintf(stderr, "zandtafel: raked sand from %s, %.2f s\n", path, secs);
+		else {
+			raked_save(path);
+			fprintf(stderr, "zandtafel: raked the sand in %.1f s, kept in %s\n", secs, path);
+		}
+		rng = own;
+		dx0 = 0;
+		dy0 = 0;
+		dx1 = W - 1;
+		dy1 = HT - 1;
+	} else {
+		newScene();
+		finishScene();
+	}
 	relight(r);
 }
 
@@ -1674,6 +2152,8 @@ static void freshTable(int name)
  * As the page draws it: 1.25 % of the width across (12.8 px at size 1), a
  * radial gradient lit from (34 %, 30 %) of its box, and a soft shadow 1.5 px
  * right and 2.5 px down. Drawn over the sand in the output only, never into img.
+ * Its colours are not the page's blue grey but steel, lit by the sand's light
+ * and towards its rim mirroring the sand (ball_light()).
  */
 static uint32_t blend(uint32_t under, double sa, double ba, double br, double bg, double bb_)
 {
@@ -1684,10 +2164,13 @@ static uint32_t blend(uint32_t under, double sa, double ba, double br, double bg
 	return (uint32_t)(r + 0.5) << 16 | (uint32_t)(g + 0.5) << 8 | (uint32_t)(bl + 0.5);
 }
 
+#define BALL_ST1 0.10              /* where its second and third colour lie */
+#define BALL_ST2 0.50
+
 static void ball_colour(double t, double *r, double *g, double *bl)
 {
-	static const double st[4] = { 0, 0.22, 0.62, 1 };
-	static const double col[4][3] = { { 255, 255, 255 }, { 0xc9, 0xce, 0xd6 }, { 0x6d, 0x73, 0x7d }, { 0x2b, 0x2f, 0x36 } };
+	static const double st[4] = { 0, BALL_ST1, BALL_ST2, 1 };
+	const double (*col)[3] = BALL_COL;
 	if (t >= 1) t = 1;
 	int k = t < st[1] ? 0 : t < st[2] ? 1 : 2;
 	double u = (t - st[k]) / (st[k + 1] - st[k]);
@@ -1726,6 +2209,10 @@ static void draw_ball(uint32_t *out, int pitch, double x, double y)
 					if (dx * dx + dy * dy > r2) continue;
 					double gx = qx - gcx, gy = qy - gcy, cr, cg, cb;
 					ball_colour(sqrt(gx * gx + gy * gy) / grad, &cr, &cg, &cb);
+					double q = (dx * dx + dy * dy) / r2, f = BALL_ENVK * q * q;   /* the sand in its rim */
+					cr += (BALL_ENV[0] - cr) * f;
+					cg += (BALL_ENV[1] - cg) * f;
+					cb += (BALL_ENV[2] - cb) * f;
 					r += cr; g += cg; bl += cb; cov += 1;
 				}
 			if (sa == 0 && cov == 0) continue;
@@ -1761,6 +2248,7 @@ static void start(void)
 	for (int i = 0; i < 8; i++)
 		rnd();
 	sand_init();
+	grain_init();
 	setLight(light);
 	freshTable(bak);
 }
@@ -1779,7 +2267,10 @@ static int write_dump(const char *path)
 	snprintf(hp, sizeof hp, "%s.h", path);
 	f = fopen(hp, "wb");
 	if (!f) { perror(hp); return 1; }
-	fwrite(H, 1, sizeof H, f);
+	if (zand == ZAND_GLIJDEN)
+		fwrite(Hf, 1, sizeof Hf, f);   /* floats, pixels above the smoothed sand */
+	else
+		fwrite(H, 1, sizeof H, f);
 	fclose(f);
 	return 0;
 }
@@ -2049,6 +2540,8 @@ static uint32_t *bufs[2], fb_ids[2], crtc;
 static int nbuf, back;               /* buffers; the one drawn into */
 static uint32_t *fb;                 /* = bufs[back] */
 static int fb_pitch, off_x, off_y;   /* pitch in pixels; img's place on the screen */
+static uint32_t conn_id;             /* the connector, and its mode: for the GPU's buffers */
+static struct drm_mode_modeinfo scr_mode;
 
 /* A dumb buffer the size of the mode, filled with BG. */
 static int make_buffer(int fd, const struct drm_mode_modeinfo *mode, uint32_t **map, uint32_t *id, int *pitch)
@@ -2133,6 +2626,8 @@ static int try_card(const char *path)
 					     .mode = mode, .mode_valid = 1 };
 		if (ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &set)) { perror("zandtafel: SETCRTC"); goto next; }
 		crtc = crtc_id;
+		conn_id = conns[c];
+		scr_mode = mode;
 		back = nbuf - 1;   /* buffer 0 is on the screen */
 		fb = bufs[back];
 		fprintf(stderr, "zandtafel: %s connector %u crtc %u %ux%u@%u, %s\n", path, conns[c], crtc_id,
@@ -2556,6 +3051,756 @@ static void damage(int d[][4], int *n, int x0, int y0, int x1, int y1)
 	(*n)++;
 }
 
+/*
+ * ---------- the screen through the GPU: the A33's Mali-400, with lima ----------
+ * For the moving sand. The CPU keeps the heights and, where they changed,
+ * their slope and hollowness (NM, 3b above); the GPU lights the whole screen
+ * every frame with the grain in it, draws the ball and the text box, all as
+ * GLES 2 shaders: the same sums as shade_px() and draw_ball(). Mesa's
+ * libraries are opened with dlopen, so on a frame without them, or when the
+ * GPU won't start, the CPU draws as before. GBM on the display device (Mesa's
+ * kmsro hands the drawing to lima) gives buffers the screen can show; the
+ * page flips are the same raw ioctls as for the dumb buffers.
+ */
+struct gbm_device;
+struct gbm_surface;
+struct gbm_bo;
+union gbm_bo_handle { void *ptr; int32_t s32; uint32_t u32; int64_t s64; uint64_t u64; };
+typedef void *EGLDisplay, *EGLConfig, *EGLContext, *EGLSurface;
+typedef int32_t EGLint;
+typedef unsigned EGLBoolean, EGLenum;
+typedef unsigned GLenum, GLuint, GLbitfield;
+typedef int GLint, GLsizei;
+typedef float GLfloat;
+typedef unsigned char GLboolean;
+typedef char GLchar;
+
+#define GBM_FMT_XRGB8888 0x34325258u   /* 'X' 'R' '2' '4' */
+#define GBM_USE_SCANOUT 1u
+#define GBM_USE_RENDERING 4u
+enum {
+	EGL_ALPHA_SIZE = 0x3021, EGL_BLUE_SIZE = 0x3022, EGL_GREEN_SIZE = 0x3023, EGL_RED_SIZE = 0x3024,
+	EGL_NATIVE_VISUAL_ID = 0x302E, EGL_SURFACE_TYPE = 0x3033, EGL_NONE = 0x3038, EGL_RENDERABLE_TYPE = 0x3040,
+	EGL_WINDOW_BIT = 4, EGL_OPENGL_ES2_BIT = 4, EGL_CONTEXT_CLIENT_VERSION = 0x3098, EGL_OPENGL_ES_API = 0x30A0,
+	EGL_PLATFORM_GBM_KHR = 0x31D7, EGL_EXTENSIONS = 0x3055, EGL_BUFFER_AGE_EXT = 0x313D,
+};
+enum {
+	GL_TRIANGLE_STRIP = 5, GL_ONE = 1, GL_SRC_ALPHA = 0x0302, GL_ONE_MINUS_SRC_ALPHA = 0x0303, GL_BLEND = 0x0BE2,
+	GL_UNPACK_ROW_LENGTH_EXT = 0x0CF2, GL_UNPACK_ALIGNMENT = 0x0CF5, GL_PACK_ALIGNMENT = 0x0D05,
+	GL_TRIANGLES = 4, GL_SCISSOR_TEST = 0x0C11, GL_TEXTURE_2D = 0x0DE1, GL_UNSIGNED_BYTE = 0x1401, GL_FLOAT = 0x1406, GL_RGBA = 0x1908,
+	GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02, GL_EXTENSIONS = 0x1F03, GL_NEAREST = 0x2600, GL_LINEAR = 0x2601,
+	GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_WRAP_S = 0x2802,
+	GL_TEXTURE_WRAP_T = 0x2803, GL_REPEAT = 0x2901, GL_COLOR_BUFFER_BIT = 0x4000, GL_CLAMP_TO_EDGE = 0x812F,
+	GL_TEXTURE0 = 0x84C0, GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPILE_STATUS = 0x8B81,
+	GL_LINK_STATUS = 0x8B82,
+};
+
+#define GPU_FNS(X) \
+	X(gbm, struct gbm_device *, gbm_create_device, (int)) \
+	X(gbm, struct gbm_surface *, gbm_surface_create, (struct gbm_device *, uint32_t, uint32_t, uint32_t, uint32_t)) \
+	X(gbm, struct gbm_bo *, gbm_surface_lock_front_buffer, (struct gbm_surface *)) \
+	X(gbm, void, gbm_surface_release_buffer, (struct gbm_surface *, struct gbm_bo *)) \
+	X(gbm, union gbm_bo_handle, gbm_bo_get_handle, (struct gbm_bo *)) \
+	X(gbm, uint32_t, gbm_bo_get_stride, (struct gbm_bo *)) \
+	X(egl, EGLDisplay, eglGetDisplay, (void *)) \
+	X(egl, EGLBoolean, eglInitialize, (EGLDisplay, EGLint *, EGLint *)) \
+	X(egl, EGLBoolean, eglBindAPI, (EGLenum)) \
+	X(egl, EGLBoolean, eglChooseConfig, (EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *)) \
+	X(egl, EGLBoolean, eglGetConfigAttrib, (EGLDisplay, EGLConfig, EGLint, EGLint *)) \
+	X(egl, EGLContext, eglCreateContext, (EGLDisplay, EGLConfig, EGLContext, const EGLint *)) \
+	X(egl, EGLSurface, eglCreateWindowSurface, (EGLDisplay, EGLConfig, void *, const EGLint *)) \
+	X(egl, EGLBoolean, eglMakeCurrent, (EGLDisplay, EGLSurface, EGLSurface, EGLContext)) \
+	X(egl, EGLBoolean, eglSwapBuffers, (EGLDisplay, EGLSurface)) \
+	X(egl, EGLint, eglGetError, (void)) \
+	X(egl, void *, eglGetProcAddress, (const char *)) \
+	X(egl, const char *, eglQueryString, (EGLDisplay, EGLint)) \
+	X(egl, EGLBoolean, eglQuerySurface, (EGLDisplay, EGLSurface, EGLint, EGLint *)) \
+	X(gl, GLuint, glCreateShader, (GLenum)) \
+	X(gl, void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *)) \
+	X(gl, void, glCompileShader, (GLuint)) \
+	X(gl, void, glGetShaderiv, (GLuint, GLenum, GLint *)) \
+	X(gl, void, glGetShaderInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
+	X(gl, GLuint, glCreateProgram, (void)) \
+	X(gl, void, glAttachShader, (GLuint, GLuint)) \
+	X(gl, void, glBindAttribLocation, (GLuint, GLuint, const GLchar *)) \
+	X(gl, void, glLinkProgram, (GLuint)) \
+	X(gl, void, glGetProgramiv, (GLuint, GLenum, GLint *)) \
+	X(gl, void, glGetProgramInfoLog, (GLuint, GLsizei, GLsizei *, GLchar *)) \
+	X(gl, void, glUseProgram, (GLuint)) \
+	X(gl, GLint, glGetUniformLocation, (GLuint, const GLchar *)) \
+	X(gl, void, glUniform1f, (GLint, GLfloat)) \
+	X(gl, void, glUniform2f, (GLint, GLfloat, GLfloat)) \
+	X(gl, void, glUniform3f, (GLint, GLfloat, GLfloat, GLfloat)) \
+	X(gl, void, glUniform1i, (GLint, GLint)) \
+	X(gl, void, glGenTextures, (GLsizei, GLuint *)) \
+	X(gl, void, glDeleteTextures, (GLsizei, const GLuint *)) \
+	X(gl, void, glBindTexture, (GLenum, GLuint)) \
+	X(gl, void, glActiveTexture, (GLenum)) \
+	X(gl, void, glTexParameteri, (GLenum, GLenum, GLint)) \
+	X(gl, void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *)) \
+	X(gl, void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
+	X(gl, void, glPixelStorei, (GLenum, GLint)) \
+	X(gl, void, glViewport, (GLint, GLint, GLsizei, GLsizei)) \
+	X(gl, void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) \
+	X(gl, void, glClear, (GLbitfield)) \
+	X(gl, void, glEnable, (GLenum)) \
+	X(gl, void, glDisable, (GLenum)) \
+	X(gl, void, glBlendFunc, (GLenum, GLenum)) \
+	X(gl, void, glVertexAttribPointer, (GLuint, GLint, GLenum, GLboolean, GLsizei, const void *)) \
+	X(gl, void, glEnableVertexAttribArray, (GLuint)) \
+	X(gl, void, glDrawArrays, (GLenum, GLint, GLsizei)) \
+	X(gl, void, glFinish, (void)) \
+	X(gl, void, glScissor, (GLint, GLint, GLsizei, GLsizei)) \
+	X(gl, GLenum, glGetError, (void)) \
+	X(gl, const unsigned char *, glGetString, (GLenum)) \
+	X(gl, void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))
+
+#define GPU_MEMBER(lib, ret, name, args) ret (*name) args;
+static struct { GPU_FNS(GPU_MEMBER) } G;
+static int want_gpu = 1;
+static struct gbm_device *g_gbm;
+static struct gbm_surface *g_gsurf;
+static EGLDisplay g_dpy;
+static EGLSurface g_esurf;
+static GLuint p_sand, p_ball, p_quad, t_nm, t_gr, t_pal, t_osd;
+static int g_subimage;                 /* GL_EXT_unpack_subimage: a rectangle of NM, not whole rows */
+static unsigned g_pal_gen = ~0u;
+static struct gbm_bo *g_shown;         /* the buffer on the screen */
+static struct { struct gbm_bo *bo; uint32_t fb; } g_fbs[4];
+static int g_osd_w, g_osd_h;
+
+static int g_variant = 5;   /* which FS_SAND; the others only to measure */
+static GLuint gpu_shader(GLenum type, const char *src)
+{
+	char head[1024];
+	/* the constants of shade_px() and setBak(), so both draw the same */
+	snprintf(head, sizeof head,
+		 "precision mediump float;\n"
+		 "#define SL_ENC %.6f\n#define CAV_ENC %.6f\n#define LZ %.6f\n#define WRAP %.6f\n#define CONTRAST %.6f\n"
+		 "#define GRAIN_N %.6f\n#define ALBEDO %.6f\n#define CAVK %.6f\n#define GLINT %.6f\n#define GLINT_AT %.6f\n"
+		 "#define BALL_ST1 %.6f\n#define BALL_ST2 %.6f\n#define BALL_ENVK %.6f\n#define VARIANT %d\n#line 1\n",
+		 SL_ENC, CAV_ENC, LZ, WRAP, CONTRAST, GRAIN_N, ALBEDO, CAVK, GLINT, GLINT_AT, BALL_ST1, BALL_ST2, BALL_ENVK,
+		 g_variant);
+	const char *parts[2] = { head, src };
+	GLuint sh = G.glCreateShader(type);
+	G.glShaderSource(sh, 2, parts, NULL);
+	G.glCompileShader(sh);
+	GLint ok = 0;
+	G.glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+	if (!ok) {
+		char log[2048] = "";
+		G.glGetShaderInfoLog(sh, sizeof log, NULL, log);
+		fprintf(stderr, "zandtafel: GPU: a %s shader does not compile:\n%s\n",
+			type == GL_VERTEX_SHADER ? "vertex" : "fragment", log);
+		return 0;
+	}
+	return sh;
+}
+
+static GLuint gpu_program(const char *vs, const char *fs)
+{
+	GLuint v = gpu_shader(GL_VERTEX_SHADER, vs), f = gpu_shader(GL_FRAGMENT_SHADER, fs);
+	if (!v || !f) return 0;
+	GLuint p = G.glCreateProgram();
+	G.glAttachShader(p, v);
+	G.glAttachShader(p, f);
+	G.glBindAttribLocation(p, 0, "pos");
+	G.glLinkProgram(p);
+	GLint ok = 0;
+	G.glGetProgramiv(p, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[2048] = "";
+		G.glGetProgramInfoLog(p, sizeof log, NULL, log);
+		fprintf(stderr, "zandtafel: GPU: the shaders do not link:\n%s\n", log);
+		return 0;
+	}
+	return p;
+}
+
+/* pos: a corner in pixels of img, (0, 0) its top left; the varyings straight from it, for texture2D */
+static const char VS_SAND[] =
+	"attribute vec2 pos;\n"
+	"uniform vec2 screen, centre, light0;\n"
+	"uniform float rt, edge;\n"
+	"varying vec2 v_nm, v_gr, v_l;\n"
+	"varying vec4 v_light;   /* VARIANT 5: the light per corner, folded with the constants */\n"
+	"varying vec2 v_glint;\n"
+	"void main() {\n"
+	"	v_nm = pos / screen;\n"
+	"	v_gr = pos / 512.0;\n"
+	"	v_l = light0 + edge * (pos - 0.5 - centre) / rt;\n"
+	"	vec3 l = normalize(vec3(v_l, LZ));\n"
+	"	/* shade_px()'s (diff / level - 1) * CONTRAST = (lam + WRAP) * k - CONTRAST, lam * k = t */\n"
+	"	float k = CONTRAST / (l.z + WRAP);\n"
+	"	v_light = vec4(-l.xy * k, l.z * k, WRAP * k);\n"
+	"	v_glint = vec2(GLINT_AT * k, GLINT / ((1.0 - GLINT_AT) * k));\n"
+	"	gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, 1.0 - pos.y / screen.y * 2.0, 0.0, 1.0);\n"
+	"}\n";
+/* shade_px() */
+/*
+ * shade_px(). VARIANT 5 is the one that draws: the light per corner of the
+ * grid and the constants folded in, 24 ms a whole frame on the A33 against
+ * 37 for 4, which is shade_px() as it is written. 0 to 3 are the steps on
+ * the way, only to measure (--gpu-test).
+ */
+static const char FS_SAND[] =
+	"uniform sampler2D nm, gr, pal;\n"
+	"uniform vec3 bg, rim;\n"
+	"varying vec2 v_nm, v_gr, v_l;\n"
+	"varying vec4 v_light;\n"
+	"varying vec2 v_glint;\n"
+	"void main() {\n"
+	"#if VARIANT == 0\n"
+	"	gl_FragColor = vec4(bg, 1.0);\n"
+	"#elif VARIANT == 1\n"
+	"	gl_FragColor = texture2D(nm, v_nm);\n"
+	"#elif VARIANT == 2\n"
+	"	gl_FragColor = texture2D(nm, v_nm) * texture2D(gr, v_gr);\n"
+	"#elif VARIANT == 3\n"
+	"	vec4 n = texture2D(nm, v_nm) * texture2D(gr, v_gr);\n"
+	"	gl_FragColor = texture2D(pal, vec2(n.r, 0.5));\n"
+	"#else\n"
+	"	vec4 n = texture2D(nm, v_nm);\n"
+	"	if (n.a < 0.75) {\n"
+	"		gl_FragColor = vec4(n.a > 0.25 ? rim : bg, 1.0);\n"
+	"		return;\n"
+	"	}\n"
+	"	vec4 g = texture2D(gr, v_gr);\n"
+	"#if VARIANT == 4\n"
+	"	vec2 s = (n.rg * 255.0 - 128.0) / SL_ENC + (g.rg * 255.0 - 128.0) * (GRAIN_N / 128.0);\n"
+	"	float cav = (n.b * 255.0 - 128.0) / CAV_ENC;\n"
+	"	vec3 l = normalize(vec3(v_l, LZ));\n"
+	"	float lam = (l.z - s.x * l.x - s.y * l.y) * inversesqrt(dot(s, s) + 1.0);\n"
+	"	float diff = max((lam + WRAP) / (1.0 + WRAP), 0.0), level = (l.z + WRAP) / (1.0 + WRAP);\n"
+	"	float ao = clamp(1.0 + CAVK * cav, 0.7, 1.1);\n"
+	"	float alb = 1.0 + ALBEDO * (g.b * 255.0 - 128.0) / 128.0;\n"
+	"	float glint = g.a * max(lam - GLINT_AT, 0.0) * (GLINT / (1.0 - GLINT_AT));\n"
+	"	float v = clamp(0.5 + (diff / level * ao * alb - 1.0) * CONTRAST + glint, 0.0, 1.0);\n"
+	"#else\n"
+	"	vec2 s = n.rg * (255.0 / SL_ENC) + g.rg * (255.0 * GRAIN_N / 128.0) - (128.0 / SL_ENC + GRAIN_N);\n"
+	"	float t = (v_light.z + dot(s, v_light.xy)) * inversesqrt(dot(s, s) + 1.0);\n"
+	"	float m = clamp(n.b * (255.0 * CAVK / CAV_ENC) + (1.0 - 128.0 * CAVK / CAV_ENC), 0.7, 1.1)\n"
+	"		* (g.b * (255.0 * ALBEDO / 128.0) + (1.0 - ALBEDO));\n"
+	"	float v = clamp(max(t + v_light.w, 0.0) * m + (0.5 - CONTRAST) + g.a * max(t - v_glint.x, 0.0) * v_glint.y,\n"
+	"		0.0, 1.0);\n"
+	"#endif\n"
+	"	gl_FragColor = texture2D(pal, vec2(v * (255.0 / 256.0) + 0.5 / 256.0, 0.5));\n"
+	"#endif\n"
+	"}\n";
+/* a quad of pixels; v_p: where in it, from its origin (pixel centres) */
+static const char VS_QUAD[] =
+	"attribute vec2 pos;\n"
+	"uniform vec2 screen, origin, scale;\n"
+	"varying vec2 v_p;\n"
+	"void main() {\n"
+	"	v_p = (pos - 0.5 - origin) * scale;\n"
+	"	gl_Position = vec4(pos.x / screen.x * 2.0 - 1.0, 1.0 - pos.y / screen.y * 2.0, 0.0, 1.0);\n"
+	"}\n";
+/* draw_ball(): its shadow, then the ball, as premultiplied colour over the sand */
+static const char FS_BALL[] =
+	"uniform float r, grad, sr, blur;\n"
+	"uniform vec2 gc, sh;\n"
+	"uniform vec3 c0, c1, c2, c3, env;   /* BALL_COL, BALL_ENV */\n"
+	"varying vec2 v_p;\n"
+	"void main() {\n"
+	"	float sa = 0.55 * clamp((sr - length(v_p - sh)) / blur, 0.0, 1.0);\n"
+	"	float cov = clamp(r + 0.5 - length(v_p), 0.0, 1.0);\n"
+	"	float t = min(length(v_p - gc) / grad, 1.0);\n"
+	"	vec3 c = t < BALL_ST1 ? mix(c0, c1, t / BALL_ST1)\n"
+	"		: t < BALL_ST2 ? mix(c1, c2, (t - BALL_ST1) / (BALL_ST2 - BALL_ST1))\n"
+	"		: mix(c2, c3, (t - BALL_ST2) / (1.0 - BALL_ST2));\n"
+	"	float q = min(dot(v_p, v_p) / (r * r), 1.0);\n"
+	"	c = mix(c, env, BALL_ENVK * q * q);\n"
+	"	gl_FragColor = vec4(c * cov, 1.0 - (1.0 - sa) * (1.0 - cov));\n"
+	"}\n";
+/* a texture, one texel a pixel: the text box */
+static const char FS_TEX[] =
+	"uniform sampler2D tex;\n"
+	"varying vec2 v_p;\n"
+	"void main() { gl_FragColor = texture2D(tex, v_p); }\n";
+
+/* a uniform's location, looked up once: NAME is always a literal */
+static GLint U(GLuint p, const char *name)
+{
+	static struct { GLuint p; const char *name; GLint at; } seen[64];
+	static int n;
+	for (int i = 0; i < n; i++)
+		if (seen[i].p == p && seen[i].name == name) return seen[i].at;
+	GLint at = G.glGetUniformLocation(p, name);
+	if (n < 64) { seen[n].p = p; seen[n].name = name; seen[n].at = at; n++; }
+	return at;
+}
+
+static GLuint gpu_texture(int w, int h, GLint filter, GLint wrap, const void *px)
+{
+	GLuint t;
+	G.glGenTextures(1, &t);
+	G.glBindTexture(GL_TEXTURE_2D, t);
+	G.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+	G.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+	G.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+	G.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+	G.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	return t;
+}
+
+/* 0x00RRGGBB as GL's bytes R G B A */
+static uint32_t rgba(uint32_t c) { return (c >> 16 & 255) | (c & 0xff00) | (c & 255) << 16 | 0xffu << 24; }
+
+static void gpu_palette(void)
+{
+	G.glUseProgram(p_sand);
+	for (int k = 0; k < 3; k++) {
+		const char *nm[3] = { "pal0", "pal1", "pal2" };
+		uint32_t c = PAL[k == 0 ? 0 : k == 1 ? 128 : 255];
+		G.glUniform3f(U(p_sand, nm[k]), (c >> 16 & 255) / 255.0f, (c >> 8 & 255) / 255.0f, (c & 255) / 255.0f);
+	}
+	uint32_t px[256];
+	for (int i = 0; i < 256; i++) px[i] = rgba(PAL[i]);
+	G.glBindTexture(GL_TEXTURE_2D, t_pal);
+	G.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	g_pal_gen = pal_gen;
+}
+
+/* NM's rectangle r into its texture */
+static void gpu_upload(const int r[4])
+{
+	G.glBindTexture(GL_TEXTURE_2D, t_nm);
+	if (g_subimage) {
+		G.glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, W);
+		G.glTexSubImage2D(GL_TEXTURE_2D, 0, r[0], r[1], r[2] - r[0] + 1, r[3] - r[1] + 1, GL_RGBA, GL_UNSIGNED_BYTE,
+				  NM + r[1] * W + r[0]);
+		G.glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0);
+	} else {
+		G.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, r[1], W, r[3] - r[1] + 1, GL_RGBA, GL_UNSIGNED_BYTE, NM + r[1] * W);
+	}
+}
+
+/* the text box as it is now, into its texture */
+static void gpu_osd(void)
+{
+	int w = osd_box[2] - osd_box[0] + 1, h = osd_box[3] - osd_box[1] + 1;
+	if (osd_box[2] < 0 || w <= 0 || h <= 0) return;
+	uint32_t *px = malloc((size_t)w * h * 4);
+	if (!px) return;
+	osd_paint(px, w, -osd_box[0], -osd_box[1], osd_box[0], osd_box[1], osd_box[2], osd_box[3]);
+	for (int i = 0; i < w * h; i++) px[i] = rgba(px[i]);
+	G.glBindTexture(GL_TEXTURE_2D, t_osd);
+	G.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	g_osd_w = w;
+	g_osd_h = h;
+	free(px);
+}
+
+/* the sand as a grid of 32 x 32 pixel squares, so the light per corner is close to the light per pixel */
+#define GRID_X (W / 32)
+#define GRID_Y (HT / 32)
+static GLfloat g_grid[GRID_X * GRID_Y * 12];
+/* its squares that (x0, y0)-(x1, y1) touches */
+static void gpu_grid(GLuint p, int x0, int y0, int x1, int y1)
+{
+	int n = 0;
+	for (int j = y0 / 32; j <= y1 / 32 && j < GRID_Y; j++)
+		for (int i = x0 / 32; i <= x1 / 32 && i < GRID_X; i++) {
+			GLfloat a = i * 32.0f, b = j * 32.0f, c = a + 32, d = b + 32;
+			const GLfloat q[12] = { a, b, c, b, a, d, c, b, c, d, a, d };
+			memcpy(g_grid + 12 * n++, q, sizeof q);
+		}
+	G.glUseProgram(p);
+	G.glUniform2f(U(p, "screen"), W, HT);
+	G.glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, g_grid);
+	G.glEnableVertexAttribArray(0);
+	G.glDrawArrays(GL_TRIANGLES, 0, 6 * n);
+}
+
+static void gpu_rect(GLuint p, double x0, double y0, double x1, double y1)
+{
+	const GLfloat v[8] = { (GLfloat)x0, (GLfloat)y0, (GLfloat)x1, (GLfloat)y0, (GLfloat)x0, (GLfloat)y1, (GLfloat)x1, (GLfloat)y1 };
+	G.glUseProgram(p);
+	G.glUniform2f(U(p, "screen"), W, HT);
+	G.glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, v);
+	G.glEnableVertexAttribArray(0);
+	G.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+/*
+ * Into the GPU's back buffer, inside c (x0, y0, x1, y1 of img; NULL: all of
+ * it): the sand, the ball (unless with_ball is 0), the box.
+ */
+static void gpu_draw(const int *c, int with_ball)
+{
+	int all[4] = { 0, 0, W - 1, HT - 1 }, k[4];
+	if (!c) c = all;
+	k[0] = c[0] < 0 ? 0 : c[0];
+	k[1] = c[1] < 0 ? 0 : c[1];
+	k[2] = c[2] > W - 1 ? W - 1 : c[2];
+	k[3] = c[3] > HT - 1 ? HT - 1 : c[3];
+	if (k[2] < k[0] || k[3] < k[1]) return;
+	if (g_pal_gen != pal_gen) gpu_palette();
+	G.glViewport(off_x, (int)scr_mode.vdisplay - off_y - HT, W, HT);
+	G.glEnable(GL_SCISSOR_TEST);
+	G.glScissor(off_x + k[0], (int)scr_mode.vdisplay - off_y - 1 - k[3], k[2] - k[0] + 1, k[3] - k[1] + 1);
+	G.glDisable(GL_BLEND);
+	G.glUseProgram(p_sand);
+	G.glActiveTexture(GL_TEXTURE0 + 0);
+	G.glBindTexture(GL_TEXTURE_2D, t_nm);
+	G.glActiveTexture(GL_TEXTURE0 + 1);
+	G.glBindTexture(GL_TEXTURE_2D, t_gr);
+	G.glActiveTexture(GL_TEXTURE0 + 2);
+	G.glBindTexture(GL_TEXTURE_2D, t_pal);
+	G.glActiveTexture(GL_TEXTURE0 + 0);
+	G.glUniform2f(U(p_sand, "centre"), (GLfloat)CX, (GLfloat)CY);
+	G.glUniform1f(U(p_sand, "rt"), (GLfloat)RT);
+	if (g_variant >= 5) gpu_grid(p_sand, k[0], k[1], k[2], k[3]);   /* the light per corner */
+	else gpu_rect(p_sand, 0, 0, W, HT);
+	if (with_ball) {
+		const double R = BALL_R, box = 2 * R;
+		G.glEnable(GL_BLEND);
+		G.glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		G.glUseProgram(p_ball);
+		G.glUniform2f(U(p_ball, "origin"), (GLfloat)bx, (GLfloat)by);
+		G.glUniform2f(U(p_ball, "scale"), 1, 1);
+		G.glUniform1f(U(p_ball, "r"), (GLfloat)R);
+		G.glUniform2f(U(p_ball, "gc"), (GLfloat)(-R + 0.34 * box), (GLfloat)(-R + 0.30 * box));
+		G.glUniform1f(U(p_ball, "grad"), (GLfloat)hypot(box - 0.34 * box, box - 0.30 * box));
+		G.glUniform2f(U(p_ball, "sh"), (GLfloat)(1.5 * size), (GLfloat)(2.5 * size));
+		G.glUniform1f(U(p_ball, "sr"), (GLfloat)(R + 1.5 * size));
+		G.glUniform1f(U(p_ball, "blur"), (GLfloat)(3 * size));
+		static const char *const cn[4] = { "c0", "c1", "c2", "c3" };
+		for (int i = 0; i < 4; i++)
+			G.glUniform3f(U(p_ball, cn[i]), (GLfloat)(BALL_COL[i][0] / 255), (GLfloat)(BALL_COL[i][1] / 255),
+				      (GLfloat)(BALL_COL[i][2] / 255));
+		G.glUniform3f(U(p_ball, "env"), (GLfloat)(BALL_ENV[0] / 255), (GLfloat)(BALL_ENV[1] / 255),
+			      (GLfloat)(BALL_ENV[2] / 255));
+		int cx = (int)jsround(bx), cy = (int)jsround(by);
+		gpu_rect(p_ball, cx - BALL_BOX, cy - BALL_BOX, cx + BALL_BOX + 1, cy + BALL_BOX + 1);
+		G.glDisable(GL_BLEND);
+	}
+	if (osd_on && osd_box[2] >= 0 && g_osd_w > 0) {
+		G.glUseProgram(p_quad);
+		G.glBindTexture(GL_TEXTURE_2D, t_osd);
+		G.glUniform2f(U(p_quad, "origin"), (GLfloat)osd_box[0] - 0.5f, (GLfloat)osd_box[1] - 0.5f);
+		G.glUniform2f(U(p_quad, "scale"), 1.0f / g_osd_w, 1.0f / g_osd_h);
+		gpu_rect(p_quad, osd_box[0], osd_box[1], osd_box[0] + g_osd_w, osd_box[1] + g_osd_h);
+	}
+	G.glDisable(GL_SCISSOR_TEST);
+}
+
+/*
+ * A frame: with EGL_EXT_buffer_age the back buffer still holds the frame of
+ * AGE frames ago, so only what changed since is drawn again: this frame's
+ * damage and that of the frames between. Otherwise all of it.
+ */
+static int g_dmg[8][4], g_nd;          /* this frame's: x0, y0, x1, y1 of img */
+static int g_hist[3][8][4], g_nhist[3];   /* the frames before, newest first */
+static int g_age_ext;
+static long g_whole, g_parts, g_rects; /* frames drawn whole, in parts, the parts: for the log */
+static double g_up, g_area;            /* seconds sending NM up, pixels of it: for the log */
+
+static void gpu_damage(int x0, int y0, int x1, int y1)
+{
+	if (x1 < x0 || y1 < y0) return;
+	if (g_nd == 8) {   /* full: into the last */
+		int *d = g_dmg[7];
+		if (x0 < d[0]) d[0] = x0;
+		if (y0 < d[1]) d[1] = y0;
+		if (x1 > d[2]) d[2] = x1;
+		if (y1 > d[3]) d[3] = y1;
+		return;
+	}
+	int *d = g_dmg[g_nd++];
+	d[0] = x0; d[1] = y0; d[2] = x1; d[3] = y1;
+}
+
+static void gpu_frame(void)
+{
+	EGLint age = 0;
+	if (g_age_ext && !G.eglQuerySurface(g_dpy, g_esurf, EGL_BUFFER_AGE_EXT, &age)) age = 0;
+	if (age < 1 || age > 4) {
+		gpu_draw(NULL, 1);
+		g_whole++;
+	} else {
+		/* all that has to be drawn again; what lies close together in one go */
+		int all[32][4], n = 0;
+		memcpy(all, g_dmg, sizeof g_dmg[0] * g_nd);
+		n = g_nd;
+		for (int h = 0; h < age - 1; h++) {
+			memcpy(all + n, g_hist[h], sizeof g_hist[h][0] * g_nhist[h]);
+			n += g_nhist[h];
+		}
+		for (int i = 0; i < n; i++)
+			for (int j = i + 1; j < n; j++) {
+				int *a = all[i], *e = all[j];
+				if (e[0] > a[2] + 16 || a[0] > e[2] + 16 || e[1] > a[3] + 16 || a[1] > e[3] + 16) continue;
+				if (e[0] < a[0]) a[0] = e[0];
+				if (e[1] < a[1]) a[1] = e[1];
+				if (e[2] > a[2]) a[2] = e[2];
+				if (e[3] > a[3]) a[3] = e[3];
+				memcpy(all[j], all[--n], sizeof all[0]);
+				j = i;   /* a grew: look again */
+			}
+		for (int k = 0; k < n; k++)
+			gpu_draw(all[k], 1);
+		g_parts++;
+		g_rects += n;
+	}
+	memmove(g_hist[1], g_hist[0], sizeof g_hist[0] * 2);
+	memmove(g_nhist + 1, g_nhist, sizeof g_nhist[0] * 2);
+	memcpy(g_hist[0], g_dmg, sizeof g_dmg);
+	g_nhist[0] = g_nd;
+	g_nd = 0;
+}
+
+/* the GPU's clock now, for the log */
+static const char *gpu_clock(void)
+{
+	static char out[32];
+	snprintf(out, sizeof out, "?");
+	FILE *f = fopen("/sys/class/devfreq/1c40000.gpu/cur_freq", "r");
+	long hz;
+	if (f && fscanf(f, "%ld", &hz) == 1) snprintf(out, sizeof out, "%ld MHz", hz / 1000000);
+	if (f) fclose(f);
+	return out;
+}
+
+/* a framebuffer for one of GBM's buffers, made once */
+static uint32_t gpu_fb(struct gbm_bo *bo)
+{
+	for (int i = 0; i < 4; i++)
+		if (g_fbs[i].bo == bo) return g_fbs[i].fb;
+	struct drm_mode_fb_cmd fbc = { .width = scr_mode.hdisplay, .height = scr_mode.vdisplay,
+				       .pitch = G.gbm_bo_get_stride(bo), .bpp = 32, .depth = 24,
+				       .handle = G.gbm_bo_get_handle(bo).u32 };
+	if (ioctl(drm_fd, DRM_IOCTL_MODE_ADDFB, &fbc)) { perror("zandtafel: GPU: ADDFB"); return 0; }
+	for (int i = 0; i < 4; i++)
+		if (!g_fbs[i].bo) { g_fbs[i].bo = bo; g_fbs[i].fb = fbc.fb_id; break; }
+	return fbc.fb_id;
+}
+
+/* What was drawn goes on the screen at the next vblank. */
+static int gpu_present(void)
+{
+	if (!G.eglSwapBuffers(g_dpy, g_esurf)) {
+		fprintf(stderr, "zandtafel: GPU: eglSwapBuffers: 0x%x\n", (unsigned)G.eglGetError());
+		return -1;
+	}
+	struct gbm_bo *bo = G.gbm_surface_lock_front_buffer(g_gsurf);
+	uint32_t fb = bo ? gpu_fb(bo) : 0;
+	if (!fb) return -1;
+	if (!g_shown) {
+		struct drm_mode_crtc set = { .crtc_id = crtc, .fb_id = fb, .set_connectors_ptr = (uintptr_t)&conn_id,
+					     .count_connectors = 1, .mode = scr_mode, .mode_valid = 1 };
+		if (ioctl(drm_fd, DRM_IOCTL_MODE_SETCRTC, &set)) { perror("zandtafel: GPU: SETCRTC"); return -1; }
+	} else {
+		struct drm_mode_crtc_page_flip pf = { .crtc_id = crtc, .fb_id = fb, .flags = DRM_MODE_PAGE_FLIP_EVENT };
+		if (ioctl(drm_fd, DRM_IOCTL_MODE_PAGE_FLIP, &pf)) { perror("zandtafel: GPU: page flip"); return -1; }
+		flip_wait();
+		G.gbm_surface_release_buffer(g_gsurf, g_shown);
+	}
+	g_shown = bo;
+	return 0;
+}
+
+static int gpu_sand_program(int variant)
+{
+	g_variant = variant;
+	GLuint p = gpu_program(VS_SAND, FS_SAND);
+	if (!p) return -1;
+	p_sand = p;
+	G.glUseProgram(p_sand);
+	G.glUniform1i(U(p_sand, "nm"), 0);
+	G.glUniform1i(U(p_sand, "gr"), 1);
+	G.glUniform1i(U(p_sand, "pal"), 2);
+	G.glUniform2f(U(p_sand, "light0"), (GLfloat)LIGHT_X, (GLfloat)LIGHT_Y);
+	G.glUniform1f(U(p_sand, "edge"), (GLfloat)EDGE);
+	G.glUniform3f(U(p_sand, "bg"), (BG >> 16 & 255) / 255.0f, (BG >> 8 & 255) / 255.0f, (BG & 255) / 255.0f);
+	G.glUniform3f(U(p_sand, "rim"), (RIM >> 16 & 255) / 255.0f, (RIM >> 8 & 255) / 255.0f, (RIM & 255) / 255.0f);
+	g_pal_gen = pal_gen - 1;   /* its palette uniforms */
+	return 0;
+}
+
+static int gpu_start(void)
+{
+	static const char *const libs[3] = { "libgbm.so.1", "libEGL.so.1", "libGLESv2.so.2" };
+	void *h[3];
+	for (int i = 0; i < 3; i++)
+		if (!(h[i] = dlopen(libs[i], RTLD_NOW | RTLD_LOCAL))) {
+			fprintf(stderr, "zandtafel: no GPU, the CPU draws: %s\n", dlerror());
+			return -1;
+		}
+	void *gbm = h[0], *egl = h[1], *gl = h[2];
+	(void)gbm; (void)egl; (void)gl;
+#define GPU_LOAD(lib, ret, name, args) \
+	{ void *f_ = dlsym(lib, #name); \
+	  if (!f_) { fprintf(stderr, "zandtafel: no GPU, the CPU draws: %s has no %s\n", #lib, #name); return -1; } \
+	  memcpy(&G.name, &f_, sizeof f_); }
+	GPU_FNS(GPU_LOAD)
+#undef GPU_LOAD
+	if (!(g_gbm = G.gbm_create_device(drm_fd)) ||
+	    !(g_gsurf = G.gbm_surface_create(g_gbm, scr_mode.hdisplay, scr_mode.vdisplay, GBM_FMT_XRGB8888,
+					     GBM_USE_SCANOUT | GBM_USE_RENDERING))) {
+		fprintf(stderr, "zandtafel: no GPU, the CPU draws: GBM will not start\n");
+		return -1;
+	}
+	EGLDisplay (*platform)(EGLenum, void *, const EGLint *) = NULL;
+	void *f = G.eglGetProcAddress("eglGetPlatformDisplayEXT");
+	memcpy(&platform, &f, sizeof f);
+	g_dpy = platform ? platform(EGL_PLATFORM_GBM_KHR, g_gbm, NULL) : G.eglGetDisplay(g_gbm);
+	EGLint major = 0, minor = 0, n = 0;
+	if (!g_dpy || !G.eglInitialize(g_dpy, &major, &minor) || !G.eglBindAPI(EGL_OPENGL_ES_API)) {
+		fprintf(stderr, "zandtafel: no GPU, the CPU draws: EGL will not start (0x%x)\n", (unsigned)G.eglGetError());
+		return -1;
+	}
+	static const EGLint want[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
+				       EGL_ALPHA_SIZE, 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+	EGLConfig cfgs[64], cfg = NULL;
+	G.eglChooseConfig(g_dpy, want, cfgs, 64, &n);
+	for (int i = 0; i < n && !cfg; i++) {
+		EGLint id = 0;
+		if (G.eglGetConfigAttrib(g_dpy, cfgs[i], EGL_NATIVE_VISUAL_ID, &id) && (uint32_t)id == GBM_FMT_XRGB8888)
+			cfg = cfgs[i];
+	}
+	static const EGLint ctx_attr[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+	EGLContext ctx = cfg ? G.eglCreateContext(g_dpy, cfg, NULL, ctx_attr) : NULL;
+	g_esurf = ctx ? G.eglCreateWindowSurface(g_dpy, cfg, g_gsurf, NULL) : NULL;
+	if (!g_esurf || !G.eglMakeCurrent(g_dpy, g_esurf, g_esurf, ctx)) {
+		fprintf(stderr, "zandtafel: no GPU, the CPU draws: no GLES 2 for XRGB8888 (0x%x)\n", (unsigned)G.eglGetError());
+		return -1;
+	}
+	const char *ext = (const char *)G.glGetString(GL_EXTENSIONS);
+	g_subimage = ext && strstr(ext, "GL_EXT_unpack_subimage") != NULL;
+	const char *eext = G.eglQueryString(g_dpy, EGL_EXTENSIONS);
+	g_age_ext = eext && strstr(eext, "EGL_EXT_buffer_age") != NULL;
+	p_ball = gpu_program(VS_QUAD, FS_BALL);
+	p_quad = gpu_program(VS_QUAD, FS_TEX);
+	if (gpu_sand_program(g_variant) || !p_ball || !p_quad) return -1;
+	G.glUseProgram(p_quad);
+	G.glUniform1i(U(p_quad, "tex"), 0);
+	G.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	t_nm = gpu_texture(W, HT, GL_NEAREST, GL_CLAMP_TO_EDGE, NM);
+	t_gr = gpu_texture(512, 512, GL_NEAREST, GL_REPEAT, GR);
+	t_pal = gpu_texture(256, 1, GL_LINEAR, GL_CLAMP_TO_EDGE, NULL);
+	t_osd = gpu_texture(1, 1, GL_NEAREST, GL_CLAMP_TO_EDGE, NULL);
+	gpu_palette();
+	G.glClearColor((BG >> 16 & 255) / 255.0f, (BG >> 8 & 255) / 255.0f, (BG & 255) / 255.0f, 1);
+	G.glViewport(0, 0, scr_mode.hdisplay, scr_mode.vdisplay);
+	G.glClear(GL_COLOR_BUFFER_BIT);
+	GLenum e = G.glGetError();
+	if (e) {
+		fprintf(stderr, "zandtafel: no GPU, the CPU draws: GL error 0x%x\n", e);
+		return -1;
+	}
+	fprintf(stderr, "zandtafel: GPU: %s, %s, EGL %d.%d%s%s\n", (const char *)G.glGetString(GL_RENDERER),
+		(const char *)G.glGetString(GL_VERSION), major, minor, g_subimage ? "" : ", no EXT_unpack_subimage",
+		g_age_ext ? "" : ", no EXT_buffer_age: every frame whole");
+	return 0;
+}
+
+/*
+ * --gpu-test FILE: the GPU's picture of the sand (no ball, no box) beside the
+ * CPU's, how far apart they are, and how fast the GPU draws a whole frame.
+ * FILE gets the GPU's, FILE.cpu.ppm the CPU's.
+ */
+static const char *gpu_test;
+
+/* how far the GPU's picture of the sand is from the CPU's img; FILE gets the GPU's */
+static void gpu_compare(const char *path)
+{
+	static uint32_t px[W * HT];
+	gpu_draw(NULL, 0);
+	G.glPixelStorei(GL_PACK_ALIGNMENT, 4);
+	G.glReadPixels(off_x, (int)scr_mode.vdisplay - off_y - HT, W, HT, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	long hist[4] = { 0 };
+	int worst = 0;
+	FILE *f = path ? fopen(path, "wb") : NULL;
+	if (f) fprintf(f, "P6\n%d %d\n255\n", W, HT);
+	for (int y = 0; y < HT; y++)
+		for (int x = 0; x < W; x++) {
+			uint32_t g = px[(HT - 1 - y) * W + x], c = img[y * W + x];   /* GL's rows go up */
+			int d = 0;
+			for (int k = 0; k < 3; k++) {
+				int a = g >> (8 * k) & 255, b = c >> (16 - 8 * k) & 255, e = abs(a - b);
+				if (e > d) d = e;
+			}
+			if (d > worst) worst = d;
+			hist[d == 0 ? 0 : d <= 2 ? 1 : d <= 8 ? 2 : 3]++;
+			unsigned char rgb[3] = { g & 255, g >> 8 & 255, g >> 16 & 255 };
+			if (f) fwrite(rgb, 1, 3, f);
+		}
+	if (f) fclose(f);
+	fprintf(stderr, "zandtafel:   against the CPU, per pixel: %ld the same, %ld within 2, %ld within 8, %ld further; "
+		"at most %d apart\n", hist[0], hist[1], hist[2], hist[3], worst);
+}
+
+static double gpu_time(int frames, int x0, int y0, int x1, int y1)
+{
+	const int c[4] = { x0, y0, x1, y1 };
+	gpu_draw(c, 1);
+	G.glFinish();
+	double t0 = now();
+	for (int i = 0; i < frames; i++) {
+		gpu_draw(c, 1);
+		G.glFinish();
+	}
+	return 1000 * (now() - t0) / frames;
+}
+
+/*
+ * --gpu-test FILE: the GPU's picture of the sand (no ball, no box) beside the
+ * CPU's, how far apart they are, and how fast the GPU draws: a whole frame,
+ * for each shader on the way to the real one, and only around the ball.
+ * FILE gets the GPU's picture, FILE.cpu.ppm the CPU's.
+ */
+static int gpu_selftest(void)
+{
+	char cpu[PATH_N];
+	snprintf(cpu, sizeof cpu, "%s.cpu.ppm", gpu_test);
+	FILE *f = fopen(cpu, "wb");
+	if (f) {
+		fprintf(f, "P6\n%d %d\n255\n", W, HT);
+		for (int i = 0; i < W * HT; i++) {
+			unsigned char rgb[3] = { img[i] >> 16 & 255, img[i] >> 8 & 255, img[i] & 255 };
+			fwrite(rgb, 1, 3, f);
+		}
+		fclose(f);
+	}
+	static const char *const what[6] = {
+		"one colour", "NM only", "NM and grain", "NM, grain, palette", "shade_px() as written",
+		"the light per corner, folded: the one that draws" };
+	for (int v = 0; v <= 5; v++) {
+		if (gpu_sand_program(v)) return 1;
+		fprintf(stderr, "zandtafel: GPU, shader %d (%s): %.2f ms a whole frame\n", v, what[v],
+			gpu_time(60, 0, 0, W - 1, HT - 1));
+		if (v >= 4) {
+			char path[PATH_N];
+			snprintf(path, sizeof path, "%s.%d.ppm", gpu_test, v);
+			gpu_compare(v == 4 ? gpu_test : path);
+		}
+	}
+	int cx = (int)jsround(bx), cy = (int)jsround(by), b = BALL_BOX + 8;
+	fprintf(stderr, "zandtafel: GPU, shader 5, only %dx%d around the ball: %.2f ms a frame\n", 2 * b + 1, 2 * b + 1,
+		gpu_time(200, cx - b, cy - b, cx + b, cy + b));
+	/* the same with the buffers going round, as on the screen (but not shown) */
+	for (int whole = 0; whole < 2; whole++) {
+		const int c[4] = { cx - b, cy - b, cx + b, cy + b };
+		double t0 = now(), tq = 0;
+		EGLint age = -1;
+		for (int i = 0; i < 100; i++) {
+			gpu_draw(whole ? NULL : c, 1);
+			G.glFinish();
+			double ta = now();
+			G.eglSwapBuffers(g_dpy, g_esurf);
+			struct gbm_bo *bo = G.gbm_surface_lock_front_buffer(g_gsurf);
+			if (bo) G.gbm_surface_release_buffer(g_gsurf, bo);
+			G.eglQuerySurface(g_dpy, g_esurf, EGL_BUFFER_AGE_EXT, &age);
+			tq += now() - ta;
+		}
+		fprintf(stderr, "zandtafel: GPU, %s, swapping buffers: %.2f ms a frame (%.2f of it the swap), buffer age %d\n",
+			whole ? "whole frames" : "only around the ball", 1000 * (now() - t0) / 100, 1000 * tq / 100, age);
+	}
+	return 0;
+}
+
 static int run(void)
 {
 	if (screen_open()) {
@@ -2568,6 +3813,19 @@ static int run(void)
 	if (saved_brightness > 0 && bl_max > 0 && saved_brightness != bl_level) bl_set(saved_brightness);
 	kbd_scan();
 	full_copy = 1;   /* the first two frames: each buffer gets the whole picture */
+	if (want_gpu && zand == ZAND_GLIJDEN && gpu_start() == 0) {
+		gpu_on = 1;   /* from now on relight leaves img alone */
+		if (gpu_test) {
+			int e = gpu_selftest();
+			close(drm_fd);
+			return e;
+		}
+	} else if (gpu_test) {
+		fprintf(stderr, "zandtafel: --gpu-test: no GPU\n");
+		close(drm_fd);
+		return 1;
+	}
+	int failed = 0;
 
 	double last = now(), budget = 0, scanAt = last, statAt = last, busy = 0, b_steps = 0, b_sand = 0, b_ball = 0;
 	long frames = 0, steps = 0;
@@ -2588,7 +3846,41 @@ static int run(void)
 			}
 			if (budget > 0) budget = 0;
 		}
-		double t1 = now();
+		double t1 = now(), t2, t3;
+		if (gpu_on) {   /* the GPU draws what changed: sand, old ball, new ball, text box */
+			int r[4];
+			if (full_copy) {   /* a fresh table: freshTable() lit all of NM itself, it all goes up */
+				int all[4] = { 0, 0, W - 1, HT - 1 };
+				gpu_upload(all);
+				gpu_damage(0, 0, W - 1, HT - 1);
+				full_copy = 0;
+			}
+			if (relight(r)) {
+				g_area += (double)(r[2] - r[0] + 1) * (r[3] - r[1] + 1);
+				double tu = now();
+				gpu_upload(r);
+				g_up += now() - tu;
+				gpu_damage(r[0], r[1], r[2], r[3]);
+			}
+			if (osd_new) {   /* a new box replaces the old */
+				gpu_damage(osd_prev[0], osd_prev[1], osd_prev[2], osd_prev[3]);
+				gpu_osd();
+				gpu_damage(osd_box[0], osd_box[1], osd_box[2], osd_box[3]);
+				osd_new = 0;
+			} else if (osd_on && t >= osd_until) {   /* an old one goes */
+				gpu_damage(osd_box[0], osd_box[1], osd_box[2], osd_box[3]);
+				osd_on = 0;
+				osd_box[2] = -1;
+			}
+			int cx = (int)jsround(bx), cy = (int)jsround(by);
+			gpu_damage(ball[0], ball[1], ball[2], ball[3]);
+			ball[0] = cx - BALL_BOX; ball[1] = cy - BALL_BOX; ball[2] = cx + BALL_BOX; ball[3] = cy + BALL_BOX;
+			gpu_damage(ball[0], ball[1], ball[2], ball[3]);
+			t2 = now();
+			gpu_frame();
+			G.glFinish();   /* so t3 says how long the GPU took */
+			t3 = now();
+		} else {
 		/* what changes on the screen this frame: sand, old ball, new ball, text box */
 		int dmg[8][4], nd = 0, r[4], nb[4];
 		if (full_copy) {
@@ -2622,9 +3914,9 @@ static int run(void)
 		}
 		for (int k = 0; k < na; k++)
 			screen_copy(all[k][0], all[k][1], all[k][2], all[k][3]);
-		double t2 = now();
+		t2 = now();
 		draw_ball(fb + off_y * fb_pitch + off_x, fb_pitch, bx, by);
-		double t3 = now();
+		t3 = now();
 		if (osd_on)
 			for (int k = 0; k < na; k++)
 				if (clip_box(all[k], osd_box))
@@ -2632,6 +3924,7 @@ static int run(void)
 		memcpy(prev, dmg, sizeof dmg[0] * nd);
 		nprev = nd;
 		memcpy(ball, nb, sizeof ball);
+		}
 		busy += now() - t;
 		b_steps += t1 - t;
 		b_sand += t2 - t1;
@@ -2647,17 +3940,35 @@ static int run(void)
 		if (t - scanAt > 2) { scanAt = t; kbd_scan(); }
 		if (t - statAt > stats_every) {
 			fprintf(stderr, "zandtafel: pattern %d, %.1f frames/s, %.0f steps/s, %.1f ms work per frame "
-				"(steps %.1f, sand %.1f, ball %.1f)\n", sceneNo, frames / (t - statAt), steps / (t - statAt),
-				1000 * busy / frames, 1000 * b_steps / frames, 1000 * b_sand / frames, 1000 * b_ball / frames);
+				"(steps %.1f, sand %.1f, %s %.1f)", sceneNo, frames / (t - statAt), steps / (t - statAt),
+				1000 * busy / frames, 1000 * b_steps / frames, 1000 * b_sand / frames,
+				gpu_on ? "GPU" : "ball", 1000 * b_ball / frames);
+			if (gpu_on)
+				fprintf(stderr, "; of the sand %.1f sending it up, %.0f px a frame; %ld frames drawn whole, %ld in %.1f parts, GPU at %s",
+					1000 * g_up / frames, g_area / frames, g_whole, g_parts, g_parts ? (double)g_rects / g_parts : 0.0, gpu_clock());
+			fputc('\n', stderr);
+			g_whole = 0;
+			g_parts = 0;
+			g_rects = 0;
+			g_up = 0;
+			g_area = 0;
 			statAt = t; frames = 0; steps = 0; busy = 0; b_steps = 0; b_sand = 0; b_ball = 0;
 		}
-		if (present()) full_copy = 1;
+		if (gpu_on) {
+			if (gpu_present()) {
+				fprintf(stderr, "zandtafel: GPU: the picture no longer gets to the screen; stopping\n");
+				failed = 1;
+				break;
+			}
+		} else if (present()) {
+			full_copy = 1;
+		}
 	}
 	if (state_at >= 0) state_save(bl_level);
 	/* the console has to be seen: a screen turned off with ↓ comes back on */
 	if (esc && bl_max > 0 && bl_level == 0) bl_set(bl_on > 0 ? bl_on : bl_max);
 	close(drm_fd);   /* the console takes the screen back */
-	return 0;
+	return failed;
 }
 #endif
 
@@ -2676,9 +3987,13 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--kind")) { kind = find_name(KIND_NAMES, KINDS, v, "kind"); have_kind = 1; i++; }
 		else if (!strcmp(a, "--light")) { light = find_name(LIGHT_NAMES, 3, v, "light"); have_light = 1; i++; }
 		else if (!strcmp(a, "--size")) { size = strtod(v, NULL); have_size = 1; i++; }
+		else if (!strcmp(a, "--zand")) { zand = find_name(ZAND_NAMES, 2, v, "zand"); i++; }
+		else if (!strcmp(a, "--hoek")) { hoek = strtod(v, NULL); i++; }
 		else if (!strcmp(a, "--font")) { font_path = v; i++; }
 #ifdef __linux__
 		else if (!strcmp(a, "--stats")) { stats_every = strtod(v, NULL); i++; }
+		else if (!strcmp(a, "--gpu")) { want_gpu = strcmp(v, "nee") != 0; i++; }
+		else if (!strcmp(a, "--gpu-test")) { gpu_test = v; i++; }
 #endif
 		else if (!strcmp(a, "--state")) { state_path = v; i++; }
 		else if (!strcmp(a, "--osd")) { osd_text = v; i++; }
@@ -2688,7 +4003,9 @@ int main(int argc, char **argv)
 			fprintf(stderr, "usage: zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol] [--kind KIND]\n"
 					"                 KIND: gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal\n"
 					"                 [--light warm|moon|amber] [--size 0.7..2 (1 = the page)]\n"
+					"                 [--zand glijden|stempel (the page's)] [--hoek DEGREES (30)]\n"
 					"                 [--font FILE.psf] [--state FILE] [--stats SECONDS]\n"
+					"                 [--gpu ja|nee] [--gpu-test FILE.ppm]\n"
 					"                 [--dump FILE.ppm [--scenes N] [--ball] [--osd TEXT]]\n"
 					"       zandtafel --version\n");
 			return 2;
@@ -2707,8 +4024,19 @@ int main(int argc, char **argv)
 	if (!have_seed)
 		seed0 = (uint32_t)time(NULL) ^ (uint32_t)getpid() * 2654435761u;
 	if (!seed0) seed0 = 1;
-	fprintf(stderr, "zandtafel " ZT_VERSION ": seed %u, bak %s, kind %s, light %s, %.0f px/s, size %.2f\n", seed0,
-		bak == BAK_VOL ? "vol" : "rond", KIND_NAMES[kind], LIGHT_NAMES[light], speed, size);
+	if (!(hoek >= 10 && hoek <= 80)) hoek = HOEK_DEFAULT;
+	fprintf(stderr, "zandtafel " ZT_VERSION ": seed %u, bak %s, kind %s, light %s, %.0f px/s, size %.2f, zand %s",
+		seed0, bak == BAK_VOL ? "vol" : "rond", KIND_NAMES[kind], LIGHT_NAMES[light], speed, size, ZAND_NAMES[zand]);
+	if (zand == ZAND_GLIJDEN) fprintf(stderr, " %.0f°", hoek);
+	fputc('\n', stderr);
+	if (!dump) {   /* beside the state file */
+		static char dir[256];
+		snprintf(dir, sizeof dir, "%.255s", state_path);
+		char *slash = strrchr(dir, '/');
+		if (slash) *slash = 0;
+		else snprintf(dir, sizeof dir, ".");
+		raked_dir = dir;
+	}
 	start();
 	if (dump) {
 		for (int i = 1; i < scenes; i++)

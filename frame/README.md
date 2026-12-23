@@ -6,11 +6,12 @@ het andere: golven, lussen, sterren, facetten, wervels, vlechten en
 ijskristallen, elk over wat het vorige achterliet.
 
 `zandtafel.c` volgt het script van de pagina deel voor deel en met dezelfde
-namen: de generator (de baan van de kogel), het zand (een hoogtekaart van
-één byte per pixel) en het licht (van hoogte naar kleur, alleen voor het vlak
-dat veranderde). Het tekent via DRM/KMS, met twee buffers en page flips,
-zonder bibliotheken naast libc en libm: de kernel van het lijstje heeft geen
-`/dev/fb0` en het systeem geen grafische laag.
+namen: de generator (de baan van de kogel), het zand (een hoogtekaart) en het
+licht (van hoogte naar kleur, alleen voor het vlak dat veranderde). Het tekent
+via DRM/KMS met page flips: de kernel van het lijstje heeft geen `/dev/fb0` en
+het systeem geen grafische laag. Gelinkt is het alleen tegen libc en libm.
+Staat Mesa op het systeem, dan opent het die zelf (`dlopen`) en belicht de GPU
+het zand; anders doet de CPU dat, in twee buffers.
 
 ## Bestanden
 
@@ -52,7 +53,11 @@ lijstje mee hoeft te veranderen, en wat niet.
 - Het lettertype voor de tekstvakken op `/usr/share/zandtafel/osd.psf`
   (PSF2, nu Terminus vet 16 × 32 uit Alpine); zonder werken de toetsen, maar
   zonder tekst.
-- Een schrijfbare `/var/lib/zandtafel/` voor de bewaarde instellingen.
+- Een schrijfbare `/var/lib/zandtafel/` voor de bewaarde instellingen en de
+  geharkte bakken.
+- Liefst Mesa: `libgbm.so.1`, `libEGL.so.1` en `libGLESv2.so.2`, met de
+  lima-driver voor de Mali-400 van de A33 (`/dev/dri/card1`, naast het scherm
+  op `card0`). Zonder belicht de CPU het zand, wat ook gaat, maar trager.
 - Esc sluit af met status 0; de dienst ziet dat als gestopt, niet als
   vastgelopen.
 
@@ -130,8 +135,10 @@ Het programma zegt bij het starten welke versie het is (`git describe`, met
 zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
           [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
           [--light warm|moon|amber] [--size 0.7..2]
+          [--zand glijden|stempel] [--hoek GRADEN] [--gpu ja|nee]
           [--font FILE.psf] [--state FILE] [--stats SECONDS]
 zandtafel --dump FILE.ppm [--scenes N] [--ball] [--osd TEXT] [dezelfde opties]
+zandtafel --gpu-test FILE.ppm
 zandtafel --version
 ```
 
@@ -143,6 +150,10 @@ zandtafel --version
 | `--kind` | `gemengd` (standaard): alle vormen door elkaar; `golven`, `lussen`; `kaleidoscoop`: alle vijf de hoekige vormen, of één ervan: `ster`, `facetten`, `wervels`, `vlecht`, `kristal` |
 | `--light` | `warm`, `moon` of `amber` (standaard) |
 | `--size` | kogel en groeven, 0,7 tot 2: 1 is die van de pagina, 2 (standaard) is op het lijstje gekozen |
+| `--zand` | `glijden` (standaard): zand dat opzij gaat en wegglijdt, zie hieronder; `stempel`: het oude model van de pagina |
+| `--hoek` | de storthoek van het zand in graden, 10 tot 80 (standaard 30) |
+| `--gpu` | `nee`: de CPU belicht het zand, ook als Mesa er is |
+| `--gpu-test` | het beeld van de GPU naast dat van de CPU, hoe ver ze uiteenliggen en hoe snel de GPU tekent; `FILE.ppm` krijgt dat van de GPU, `FILE.ppm.cpu.ppm` dat van de CPU |
 | `--font`, `--state` | een ander lettertype of een ander bestand voor de bewaarde instellingen |
 | `--stats` | zo vaak de beelden per seconde en waar de tijd heen gaat in syslog, in plaats van elke 5 minuten |
 | `--dump` | geen scherm: N hele patronen tekenen en het beeld wegschrijven, met `FILE.ppm.h` (de hoogtekaart) |
@@ -155,6 +166,46 @@ make
 ./zandtafel --dump vlecht.ppm --seed 3 --scenes 8 --ball
 ./zandtafel --dump vol.ppm --seed 7 --scenes 3 --bak vol --ball
 ```
+
+## Het zand
+
+Standaard (`--zand glijden`) drukt de kogel zijn ronde onderkant in een
+hoogtekaart van floats, één per pixel. Het zand dat hij wegdrukt komt voor
+hem en naast hem terecht; er gaat niets verloren. Wat daarna steiler staat
+dan de storthoek (`--hoek`, standaard 30°) glijdt naar beneden, en van de
+kammen kruipt wat zand af, zodat die rond worden in plaats van scherp. Kruist
+de kogel een oudere groef, dan duwt hij de kammen daarvan opzij en valt er
+zand in. 35° en 45° gaven op het lijstje te hoge, te steile kammen, 25° iets
+te vlakke.
+
+`--zand stempel` is het oude model: onder de kogel een vast profiel, ernaast
+een vaste kam, één byte per pixel, en wat hij wegdrukt verdwijnt.
+
+Een vers geharkte bak begint altijd met hetzelfde patroon, per bak, soort
+patroon en grootte. Dat uitrekenen kost op het lijstje zo'n 9 seconden, dus
+het programma bewaart de bak in `/var/lib/zandtafel/geharkt-*.zand` (3 MB) en
+laadt hem daarna in 0,04 s. In de naam zit een hash van alles waarmee de bak
+gemaakt is: een andere hoek of grootte geeft een nieuw bestand.
+
+## Licht en de GPU
+
+Het licht valt van linksboven, met een aandeel vanaf de rand (de ledring).
+Het zand heeft een korrel, een tegel van 512 × 512 die naadloos herhaalt; in
+de holtes is het iets donkerder, en hier en daar licht een korrel zacht op
+waar een helling naar het licht kijkt. De kogel is van staal: hij krijgt de
+kleur van het licht en spiegelt naar zijn rand toe het zand.
+
+Met Mesa rekent de CPU per pixel alleen de helling en hoe hol het zand ligt,
+voor het stukje dat veranderde; dat gaat als textuur naar de GPU, die er het
+licht, de korrel en de kogel van maakt. Op het lijstje:
+
+| | |
+| --- | --- |
+| GPU, alleen wat veranderde (zo draait het) | 59 beelden per seconde, 7 ms werk per beeld |
+| CPU, alleen wat veranderde (`--gpu nee`) | 50 beelden per seconde, 13 ms werk per beeld |
+| GPU, het hele scherm opnieuw | 27 ms per beeld |
+
+Het beeld van de GPU wijkt hooguit 3 (van de 255) af van dat van de CPU.
 
 ## Naast de pagina gelegd
 
