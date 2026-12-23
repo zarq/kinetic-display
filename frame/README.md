@@ -63,6 +63,9 @@ lijstje mee hoeft te veranderen, en wat niet.
   op `card0`). Zonder belicht de CPU het zand, wat ook gaat, maar trager.
 - Esc sluit af met status 0; de dienst ziet dat als gestopt, niet als
   vastgelopen.
+- Liefst een watchdog (`--watchdog /dev/watchdog0`): als het programma
+  vastloopt, crasht of zijn beeld niet meer op het scherm krijgt, herstart
+  die het lijstje. Bewust stoppen (Esc, SIGTERM) zet hem eerst uit.
 
 ## Toetsen
 
@@ -140,7 +143,7 @@ zandtafel [--seed N] [--speed PX_PER_S] [--bak rond|vol]
           [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
           [--light zon|warm|moon|amber] [--plek LAT,LON] [--size 0.7..2]
           [--zand glijden|stempel] [--hoek GRADEN] [--gpu ja|nee]
-          [--font FILE.psf] [--state FILE] [--stats SECONDS]
+          [--font FILE.psf] [--state FILE] [--stats SECONDS] [--watchdog DEV]
 zandtafel --dump FILE.ppm [--scenes N | --proefbaan] [--ball] [--osd TEXT] [dezelfde opties]
 zandtafel [--zon GRADEN | --dagduur MINUTEN] [dezelfde opties]
 zandtafel --gpu-test FILE.ppm
@@ -164,6 +167,7 @@ zandtafel --version
 | `--gpu-test` | het beeld van de GPU naast dat van de CPU, hoe ver ze uiteenliggen en hoe snel de GPU tekent; `FILE.ppm` krijgt dat van de GPU, `FILE.ppm.cpu.ppm` dat van de CPU |
 | `--font`, `--state` | een ander lettertype of een ander bestand voor de bewaarde instellingen |
 | `--stats` | zo vaak de beelden per seconde en waar de tijd heen gaat in syslog, in plaats van elke 5 minuten |
+| `--watchdog` | de watchdog van het lijstje, zoals `/dev/watchdog0`: het programma zet hem aan zodra het eerste beeld op het scherm staat en voedt hem elke seconde, ook tijdens het harken. Blijft dat uit, dan herstart het lijstje (bij de A33 na 16 seconden). Esc en SIGTERM zetten hem eerst uit; een programma dat niet start, zet hem nooit aan |
 | `--dump` | geen scherm: N hele patronen tekenen en het beeld wegschrijven, met `FILE.ppm.h` (de hoogtekaart) |
 | `--proefbaan` | bij `--dump`: in plaats van patronen een vaste baan voor de vergelijking met de pagina (zie onder) |
 | `--ball`, `--osd` | bij `--dump`: de kogel, of een tekstvak, in het beeld |

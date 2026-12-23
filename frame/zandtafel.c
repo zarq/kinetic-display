@@ -17,7 +17,7 @@
  *             [--kind gemengd|golven|lussen|kaleidoscoop|ster|facetten|wervels|vlecht|kristal]
  *             [--light zon|warm|moon|amber] [--plek LAT,LON] [--size 0.7..2]
  *             [--zand glijden|stempel] [--hoek DEGREES] [--gpu ja|nee]
- *             [--zon DEGREES | --dagduur MINUTES]
+ *             [--zon DEGREES | --dagduur MINUTES] [--watchdog /dev/watchdog0]
  *   zandtafel --dump FILE.ppm [--scenes N | --proefbaan] [--ball] [same options]
  *   zandtafel --gpu-test FILE.ppm
  *
@@ -2195,12 +2195,45 @@ static double step(void)
 	return dist;
 }
 
+/*
+ * --watchdog DEV: the frame's hardware watchdog, which restarts the frame when
+ * it hears nothing for a while (the A33's: 16 s). Armed once the first
+ * picture is on the screen, so a program that can't start never arms it. The
+ * main loop feeds it, and so does long work within one frame: raking, or
+ * finishing a pattern, up to 9 s on the frame. Stopping on purpose (Esc,
+ * SIGTERM) disarms it first, with the magic 'V'. A hang, a crash, a SIGKILL,
+ * a screen that no longer shows what is drawn, or a hung kernel: the frame
+ * restarts, and the sand table with it.
+ */
+static __attribute__((unused)) const char *wd_path;   /* NULL: no watchdog */
+static int wd_fd = -1;
+static double wd_at;
+
+static double wd_clock(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+/* a sign of life, at most once a second */
+static void wd_feed(void)
+{
+	if (wd_fd < 0) return;
+	double t = wd_clock();
+	if (t - wd_at < 1) return;
+	wd_at = t;
+	if (write(wd_fd, "k", 1) != 1) perror("zandtafel: watchdog");
+}
+
 static void finishScene(void)
 {
 	int n = sceneNo;
 	long guard = 3000000;
-	while (sceneNo == n && guard-- > 0)
+	while (sceneNo == n && guard-- > 0) {
 		step();
+		if (!(guard & 1023)) wd_feed();
+	}
 }
 
 /*
@@ -2726,6 +2759,28 @@ static volatile sig_atomic_t quit;
 static __attribute__((unused)) void on_signal(int sig) { (void)sig; quit = 1; }
 
 #ifdef __linux__
+static void wd_open(void)
+{
+	if (!wd_path || wd_fd >= 0) return;
+	wd_fd = open(wd_path, O_WRONLY | O_CLOEXEC);
+	if (wd_fd < 0) {
+		fprintf(stderr, "zandtafel: watchdog %s: %s\n", wd_path, strerror(errno));
+		wd_path = NULL;
+		return;
+	}
+	wd_at = wd_clock();
+	fprintf(stderr, "zandtafel: watchdog %s armed: if the sand table stops, the frame restarts\n", wd_path);
+}
+
+/* stopping on purpose: the watchdog stops too */
+static void wd_disarm(void)
+{
+	if (wd_fd < 0) return;
+	if (write(wd_fd, "V", 1) != 1) perror("zandtafel: watchdog");
+	close(wd_fd);
+	wd_fd = -1;
+}
+
 /*
  * ---------- the screen: DRM/KMS, two dumb buffers ----------
  * Drawn into the one not on the screen, which a page flip puts there at the
@@ -4215,8 +4270,14 @@ static int run(void)
 		} else if (present()) {
 			full_copy = 1;
 		}
+		wd_open();   /* the first picture is up; after that it does nothing */
+		wd_feed();
 	}
 	if (state_at >= 0) state_save();
+	if (!failed)
+		wd_disarm();
+	else if (wd_fd >= 0)
+		fprintf(stderr, "zandtafel: the watchdog restarts the frame\n");
 	/* the console has to be seen: a screen turned off with ↓ comes back on */
 	if (esc && bl_max > 0 && bl_level == 0) bl_set(bl_on > 0 ? bl_on : bl_max);
 	close(drm_fd);   /* the console takes the screen back */
@@ -4257,6 +4318,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--stats")) { stats_every = strtod(v, NULL); i++; }
 		else if (!strcmp(a, "--gpu")) { want_gpu = strcmp(v, "nee") != 0; i++; }
 		else if (!strcmp(a, "--gpu-test")) { gpu_test = v; i++; }
+		else if (!strcmp(a, "--watchdog")) { wd_path = v; i++; }
 #endif
 		else if (!strcmp(a, "--state")) { state_path = v; i++; }
 		else if (!strcmp(a, "--osd")) { osd_text = v; i++; }
@@ -4269,7 +4331,7 @@ int main(int argc, char **argv)
 					"                 [--plek LAT,LON] [--zon DEGREES] [--dagduur MINUTES]\n"
 					"                 [--zand glijden|stempel (the page's)] [--hoek DEGREES (30)]\n"
 					"                 [--font FILE.psf] [--state FILE] [--stats SECONDS]\n"
-					"                 [--gpu ja|nee] [--gpu-test FILE.ppm]\n"
+					"                 [--gpu ja|nee] [--gpu-test FILE.ppm] [--watchdog DEV]\n"
 					"                 [--dump FILE.ppm [--scenes N | --proefbaan] [--ball] [--osd TEXT]]\n"
 					"       zandtafel --version\n");
 			return 2;
